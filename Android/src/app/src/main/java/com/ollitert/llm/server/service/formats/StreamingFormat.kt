@@ -66,6 +66,8 @@ internal sealed interface StreamingFormat {
     stopSequenceTriggered: Boolean = false,
     // The matched stop string when stopSequenceTriggered is true. Null otherwise.
     matchedStopSequence: String? = null,
+    // True when completionTokens comes from native runtime accounting rather than char/4 estimate.
+    exactTokens: Boolean = false,
   ): List<ToolCall>
   fun buildLogResponseJson(
     combinedText: String,

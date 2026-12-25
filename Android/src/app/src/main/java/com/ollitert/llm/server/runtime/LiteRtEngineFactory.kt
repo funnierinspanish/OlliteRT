@@ -90,15 +90,23 @@ object LiteRtEngineFactory {
    * a warmup load). Without this mutex, concurrent conversation creation or
    * benchmarking could read another operation's flag value.
    */
-  private val nativeFlagScope = RestoredGlobalStateScope<Boolean>()
+  private data class NativeFlagsSnapshot(
+    val enableConversationConstrainedDecoding: Boolean,
+    val enableBenchmark: Boolean,
+  )
+
+  private val nativeFlagScope = RestoredGlobalStateScope<NativeFlagsSnapshot>()
 
   @OptIn(ExperimentalApi::class)
-  private fun captureExperimentalFlags(): Boolean =
-    ExperimentalFlags.enableConversationConstrainedDecoding
+  private fun captureExperimentalFlags(): NativeFlagsSnapshot = NativeFlagsSnapshot(
+    enableConversationConstrainedDecoding = ExperimentalFlags.enableConversationConstrainedDecoding,
+    enableBenchmark = ExperimentalFlags.enableBenchmark,
+  )
 
   @OptIn(ExperimentalApi::class)
-  private fun restoreExperimentalFlags(state: Boolean) {
-    ExperimentalFlags.enableConversationConstrainedDecoding = state
+  private fun restoreExperimentalFlags(state: NativeFlagsSnapshot) {
+    ExperimentalFlags.enableConversationConstrainedDecoding = state.enableConversationConstrainedDecoding
+    ExperimentalFlags.enableBenchmark = state.enableBenchmark
   }
 
   /** Prevents a benchmark from observing a temporary conversation flag. */
@@ -522,6 +530,10 @@ object LiteRtEngineFactory {
     try {
       val initializedEngine = Engine(engineConfig)
       engine = initializedEngine
+      // Enable native benchmark collection before initialize() so LiteRT-LM populates
+      // EngineSettings::BenchmarkParams and Conversation.getBenchmarkInfo() returns exact
+      // prefill/decode token counts and throughput on every turn.
+      ExperimentalFlags.enableBenchmark = true
       initializedEngine.initialize()
       ExperimentalFlags.enableConversationConstrainedDecoding =
         enableConversationConstrainedDecoding
@@ -558,6 +570,17 @@ object LiteRtEngineFactory {
         activationDataType = activationDataTypeLabel,
         speculativeDecodingEnabled = speculativeDecodingEnabled,
         cpuThreadCount = cpuThreadCount,
+        isConversationClean = true,
+        conversationSignature = ServerLlmModelHelper.buildConversationSignature(
+          topK = topK,
+          topP = topP,
+          temperature = temperature,
+          systemInstruction = systemInstruction,
+          tools = tools,
+          initialMessages = initialMessages,
+          constrainedDecoding = enableConversationConstrainedDecoding,
+          hasExplicitSeed = false,
+        ),
       )
     } catch (failure: Throwable) {
       try { engine?.close() } catch (closeEx: Exception) {

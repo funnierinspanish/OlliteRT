@@ -231,6 +231,7 @@ internal class AnthropicMessagesFormat(
     nativeToolCalls: List<ToolCall>,
     stopSequenceTriggered: Boolean,
     matchedStopSequence: String?,
+    exactTokens: Boolean,
   ): List<ToolCall> {
     val parsedToolCalls = nativeToolCalls.ifEmpty {
       if (tools != null) ToolCallParser.parseAll(fullText, tools) else emptyList()
@@ -292,7 +293,7 @@ internal class AnthropicMessagesFormat(
     val stopReason = when {
       stopSequenceTriggered -> "stop_sequence"
       parsedToolCalls.isNotEmpty() -> "tool_use"
-      FinishReason.infer(completionTokens, maxTokens) == FinishReason.LENGTH -> "max_tokens"
+      FinishReason.infer(completionTokens, maxTokens, exact = exactTokens) == FinishReason.LENGTH -> "max_tokens"
       else -> "end_turn"
     }
     val stopSequenceField = if (stopReason == "stop_sequence" && matchedStopSequence != null) {

@@ -106,4 +106,14 @@ class FinishReasonTest {
     // STOP_SEQUENCE.
     assertEquals(FinishReason.LENGTH, FinishReason.inferWithStopSequence(95, 100, true))
   }
+
+  @Test
+  fun inferExactUsesStrictThresholdWithoutTolerance() {
+    assertEquals(FinishReason.LENGTH, FinishReason.infer(completionTokens = 64, maxTokens = 64, exact = true))
+    assertEquals(FinishReason.STOP, FinishReason.infer(completionTokens = 63, maxTokens = 64, exact = true))
+    assertEquals(FinishReason.LENGTH, FinishReason.infer(completionTokens = 16, maxTokens = 16, exact = true))
+    assertEquals(FinishReason.STOP, FinishReason.infer(completionTokens = 15, maxTokens = 16, exact = true))
+    assertEquals(FinishReason.LENGTH, FinishReason.inferWithStopSequence(64, 64, true, exact = true))
+    assertEquals(FinishReason.STOP_SEQUENCE, FinishReason.inferWithStopSequence(63, 64, true, exact = true))
+  }
 }

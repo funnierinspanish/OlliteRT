@@ -75,6 +75,7 @@ internal class ResponsesApiFormat(
     nativeToolCalls: List<ToolCall>,
     stopSequenceTriggered: Boolean,
     matchedStopSequence: String?,
+    exactTokens: Boolean,
   ): List<ToolCall> {
     val parsedToolCalls = nativeToolCalls.ifEmpty {
       if (tools != null) ToolCallParser.parseAll(fullText, tools) else emptyList()

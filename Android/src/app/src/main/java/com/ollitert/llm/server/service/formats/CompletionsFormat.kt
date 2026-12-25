@@ -65,15 +65,19 @@ internal class CompletionsFormat(
     nativeToolCalls: List<ToolCall>,
     stopSequenceTriggered: Boolean,
     matchedStopSequence: String?,
+    exactTokens: Boolean,
   ): List<ToolCall> {
-    val finishReason = FinishReason.infer(completionTokens, maxTokens)
-    writer.emit(ResponseRenderer.buildCompletionStreamFinalChunk(cmplId, modelName, now, finishReason))
-    if (includeUsage) {
-      val timings = PayloadBuilders.buildTimingsFromValues(promptTokens, completionTokens, ttfbMs, totalLatencyMs)
-      val timingsJson = if (timings != null) json.encodeToString(timings) else null
-      writer.emit(ResponseRenderer.buildCompletionStreamUsageChunk(cmplId, modelName, now, promptTokens, completionTokens, timingsJson))
+    val finishReason = FinishReason.infer(completionTokens, maxTokens, exact = exactTokens)
+    val payload = buildString {
+      append(ResponseRenderer.buildCompletionStreamFinalChunk(cmplId, modelName, now, finishReason))
+      if (includeUsage) {
+        val timings = PayloadBuilders.buildTimingsFromValues(promptTokens, completionTokens, ttfbMs, totalLatencyMs)
+        val timingsJson = if (timings != null) json.encodeToString(timings) else null
+        append(ResponseRenderer.buildCompletionStreamUsageChunk(cmplId, modelName, now, promptTokens, completionTokens, timingsJson))
+      }
+      append(ResponseRenderer.SSE_DONE)
     }
-    writer.emit(ResponseRenderer.SSE_DONE)
+    writer.emit(payload)
     writer.finish()
     return emptyList()
   }

@@ -68,11 +68,19 @@ const val SAMPLER_SEED_CONFIG_KEY = "seed"
 
 /** Read [ConfigKeys.MAX_TOKENS] from a config values map as [Int], or null if absent/non-numeric. */
 fun Map<String, Any>.maxTokensInt(): Int? =
-  (this[ConfigKeys.MAX_TOKENS.id] as? Number)?.toInt()
+  when (val v = this[ConfigKeys.MAX_TOKENS.id]) {
+    is Number -> v.toInt()
+    is String -> v.toIntOrNull()
+    else -> null
+  }
 
 /** Read [ConfigKeys.MAX_TOKENS] from a config values map as [Long], or null if absent/non-numeric. */
 fun Map<String, Any>.maxTokensLong(): Long? =
-  (this[ConfigKeys.MAX_TOKENS.id] as? Number)?.toLong()
+  when (val v = this[ConfigKeys.MAX_TOKENS.id]) {
+    is Number -> v.toLong()
+    is String -> v.toLongOrNull()
+    else -> null
+  }
 
 /** Read [ConfigKeys.TEMPERATURE] as [Float], or null if absent/non-numeric. */
 fun Map<String, Any>.configTemperature(): Float? =

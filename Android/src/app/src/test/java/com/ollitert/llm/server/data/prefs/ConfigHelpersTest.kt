@@ -53,6 +53,11 @@ class ConfigHelpersTest {
   }
 
   @Test
+  fun maxTokensIntFromNumericString() {
+    assertEquals(4096, mapOf(key to "4096").maxTokensInt())
+  }
+
+  @Test
   fun maxTokensIntMissingKeyReturnsNull() {
     assertNull(emptyMap<String, Any>().maxTokensInt())
   }
@@ -72,6 +77,11 @@ class ConfigHelpersTest {
   @Test
   fun maxTokensLongFromFloat() {
     assertEquals(4096L, mapOf(key to 4096.0f).maxTokensLong())
+  }
+
+  @Test
+  fun maxTokensLongFromNumericString() {
+    assertEquals(4096L, mapOf(key to "4096").maxTokensLong())
   }
 
   @Test

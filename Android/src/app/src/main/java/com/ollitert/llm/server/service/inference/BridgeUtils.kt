@@ -57,21 +57,35 @@ object BridgeUtils {
     return java.security.MessageDigest.isEqual(expected, actual)
   }
 
-  fun escapeSseText(value: String): String = buildString(value.length) {
-    for (ch in value) {
-      when (ch) {
-        '\\' -> append("\\\\")
-        '"' -> append("\\\"")
-        '\n' -> append("\\n")
-        '\r' -> append("\\r")
-        '\t' -> append("\\t")
-        '\b' -> append("\\b")
-        '' -> append("\\f")
-        else -> if (ch.code in 0x00..0x1F) {
-          append("\\u")
-          append(ch.code.toString(16).padStart(4, '0'))
-        } else {
-          append(ch)
+  fun escapeSseText(value: String): String {
+    // Fast path: scan once to avoid allocating a StringBuilder for plain tokens.
+    var needsEscape = false
+    for (i in 0 until value.length) {
+      val ch = value[i]
+      if (ch.code < 0x20 || ch == '\\' || ch == '"') {
+        needsEscape = true
+        break
+      }
+    }
+    if (!needsEscape) return value
+
+    return buildString(value.length + 8) {
+      for (i in 0 until value.length) {
+        val ch = value[i]
+        when (ch) {
+          '\\' -> append("\\\\")
+          '"' -> append("\\\"")
+          '\n' -> append("\\n")
+          '\r' -> append("\\r")
+          '\t' -> append("\\t")
+          '\b' -> append("\\b")
+          '\u000C' -> append("\\f")
+          else -> if (ch.code < 0x20) {
+            append("\\u")
+            append(ch.code.toString(16).padStart(4, '0'))
+          } else {
+            append(ch)
+          }
         }
       }
     }

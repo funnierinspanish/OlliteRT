@@ -34,6 +34,7 @@ internal class ChatCompletionsFormat(
   private val hasSchemaInjection: Boolean = false,
 ) : StreamingFormat {
   private val chatId = BridgeUtils.generateChatCompletionId()
+  private val deltaPrefix = ResponseRenderer.buildChatStreamDeltaChunkPrefix(chatId, modelName, now)
   override val sourceTag = "executeStreaming_chat"
   // Buffer only when tools are present AND native tool calling is not active.
   // With schema injection, the SDK handles tool calls atomically via onNativeToolCalls,
@@ -44,20 +45,23 @@ internal class ChatCompletionsFormat(
     writer.emit(ResponseRenderer.buildChatStreamFirstChunk(chatId, modelName, now))
   }
   override suspend fun emitThinkingDelta(writer: SseWriter, text: String) {
-    writer.emit(ResponseRenderer.buildChatStreamDeltaChunk(chatId, modelName, now, text))
+    writer.emit(ResponseRenderer.appendChatStreamDeltaChunk(deltaPrefix, text))
   }
   override suspend fun emitContentDelta(writer: SseWriter, text: String) {
-    writer.emit(ResponseRenderer.buildChatStreamDeltaChunk(chatId, modelName, now, text))
+    writer.emit(ResponseRenderer.appendChatStreamDeltaChunk(deltaPrefix, text))
   }
   override suspend fun emitThinkingClose(writer: SseWriter) {
-    writer.emit(ResponseRenderer.buildChatStreamDeltaChunk(chatId, modelName, now, "</think>"))
+    writer.emit(ResponseRenderer.appendChatStreamDeltaChunk(deltaPrefix, "</think>"))
   }
   override suspend fun emitCancellation(writer: SseWriter, headerWritten: Boolean) {
-    if (!headerWritten) {
-      writer.emit(ResponseRenderer.buildChatStreamFirstChunk(chatId, modelName, now))
+    val payload = buildString {
+      if (!headerWritten) {
+        append(ResponseRenderer.buildChatStreamFirstChunk(chatId, modelName, now))
+      }
+      append(ResponseRenderer.buildChatStreamFinalChunk(chatId, modelName, now, FinishReason.STOP))
+      append(ResponseRenderer.SSE_DONE)
     }
-    writer.emit(ResponseRenderer.buildChatStreamFinalChunk(chatId, modelName, now, FinishReason.STOP))
-    writer.emit(ResponseRenderer.SSE_DONE)
+    writer.emit(payload)
     writer.finish()
   }
   override fun estimateInputTokens(prompt: String): Long = estimateTokensLong(prompt)
@@ -74,31 +78,35 @@ internal class ChatCompletionsFormat(
     nativeToolCalls: List<ToolCall>,
     stopSequenceTriggered: Boolean,
     matchedStopSequence: String?,
+    exactTokens: Boolean,
   ): List<ToolCall> {
     val parsedToolCalls = nativeToolCalls.ifEmpty {
       if (tools != null) ToolCallParser.parseAll(fullText, tools) else emptyList()
     }
-    if (parsedToolCalls.isNotEmpty()) {
-      writer.emit(ResponseRenderer.buildChatStreamToolCallChunks(chatId, modelName, now, parsedToolCalls))
-    } else {
-      if (bufferAllTokens) {
-        writer.emit(ResponseRenderer.buildChatStreamFirstChunk(chatId, modelName, now))
-        if (fullThinking.isNotEmpty()) {
-          writer.emit(ResponseRenderer.buildChatStreamDeltaChunk(chatId, modelName, now, "<think>$fullThinking</think>"))
+    val terminalPayload = buildString {
+      if (parsedToolCalls.isNotEmpty()) {
+        append(ResponseRenderer.buildChatStreamToolCallChunks(chatId, modelName, now, parsedToolCalls))
+      } else {
+        if (bufferAllTokens) {
+          append(ResponseRenderer.buildChatStreamFirstChunk(chatId, modelName, now))
+          if (fullThinking.isNotEmpty()) {
+            append(ResponseRenderer.appendChatStreamDeltaChunk(deltaPrefix, "<think>$fullThinking</think>"))
+          }
+          if (fullText.isNotEmpty()) {
+            append(ResponseRenderer.appendChatStreamDeltaChunk(deltaPrefix, fullText))
+          }
         }
-        if (fullText.isNotEmpty()) {
-          writer.emit(ResponseRenderer.buildChatStreamDeltaChunk(chatId, modelName, now, fullText))
-        }
+        val finishReason = FinishReason.infer(completionTokens, maxTokens, exact = exactTokens)
+        append(ResponseRenderer.buildChatStreamFinalChunk(chatId, modelName, now, finishReason))
       }
-      val finishReason = FinishReason.infer(completionTokens, maxTokens)
-      writer.emit(ResponseRenderer.buildChatStreamFinalChunk(chatId, modelName, now, finishReason))
+      if (includeUsage) {
+        val timings = PayloadBuilders.buildTimingsFromValues(promptTokens, completionTokens, ttfbMs, totalLatencyMs)
+        val timingsJson = if (timings != null) json.encodeToString(timings) else null
+        append(ResponseRenderer.buildChatStreamUsageChunk(chatId, modelName, now, promptTokens, completionTokens, timingsJson))
+      }
+      append(ResponseRenderer.SSE_DONE)
     }
-    if (includeUsage) {
-      val timings = PayloadBuilders.buildTimingsFromValues(promptTokens, completionTokens, ttfbMs, totalLatencyMs)
-      val timingsJson = if (timings != null) json.encodeToString(timings) else null
-      writer.emit(ResponseRenderer.buildChatStreamUsageChunk(chatId, modelName, now, promptTokens, completionTokens, timingsJson))
-    }
-    writer.emit(ResponseRenderer.SSE_DONE)
+    writer.emit(terminalPayload)
     writer.finish()
     return parsedToolCalls
   }
@@ -113,9 +121,27 @@ internal class ChatCompletionsFormat(
   ): String {
     val timings = PayloadBuilders.buildTimingsFromValues(promptTokens, completionTokens, ttfbMs, totalLatencyMs)
     return if (parsedToolCalls.isNotEmpty()) {
-      json.encodeToString(PayloadBuilders.chatResponseWithToolCalls(modelName, parsedToolCalls, promptLen = promptLen, timings = timings))
+      json.encodeToString(
+        PayloadBuilders.chatResponseWithToolCalls(
+          modelName,
+          parsedToolCalls,
+          promptLen = promptLen,
+          timings = timings,
+          promptTokensOverride = promptTokens,
+          completionTokensOverride = completionTokens,
+        )
+      )
     } else {
-      json.encodeToString(PayloadBuilders.chatResponseWithText(modelName, combinedText, promptLen = promptLen, timings = timings))
+      json.encodeToString(
+        PayloadBuilders.chatResponseWithText(
+          modelName,
+          combinedText,
+          promptLen = promptLen,
+          timings = timings,
+          promptTokensOverride = promptTokens,
+          completionTokensOverride = completionTokens,
+        )
+      )
     }
   }
   override fun buildLogEventSuffix(parsedToolCalls: List<ToolCall>): String {

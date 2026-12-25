@@ -186,7 +186,10 @@ object RequestLogStore {
       val transformed = transform(found)
       oldEntry = found
       newEntry = transformed
-      current.toMutableList().also { it[index] = transformed }.enforceBodyBudget(bodyBudgetChars)
+      val bodyChanged = found.requestBody !== transformed.requestBody ||
+        found.responseBody !== transformed.responseBody
+      val next = current.toMutableList().also { it[index] = transformed }
+      if (bodyChanged) next.enforceBodyBudget(bodyBudgetChars) else next
     }
 
     val old = oldEntry ?: return

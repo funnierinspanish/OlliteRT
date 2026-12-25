@@ -30,6 +30,7 @@ import com.ollitert.llm.server.data.prefs.RequestPrefsSnapshot
 import com.ollitert.llm.server.data.prefs.maxTokensInt
 import com.ollitert.llm.server.data.prefs.maxTokensLong
 import com.ollitert.llm.server.common.ErrorSuggestions
+import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.NativeBenchmarkSnapshot
 import com.ollitert.llm.server.service.formats.StreamingFormat
 import com.ollitert.llm.server.service.http.ResponseRenderer
@@ -241,6 +242,7 @@ internal class StreamState(
     channel: Channel<StreamEvent>,
     capturedNativeToolCalls: AtomicReference<List<com.google.ai.edge.litertlm.ToolCall>?>,
     nativeBenchmarkRef: AtomicReference<NativeBenchmarkSnapshot?>? = null,
+    maxOutputTokenOverride: Int? = null,
   ) {
     if (firstTokenMs == 0L && (event.partial.isNotEmpty() || !event.thought.isNullOrEmpty())) {
       firstTokenMs = SystemClock.elapsedRealtime()
@@ -274,7 +276,10 @@ internal class StreamState(
     val ttfbMs = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L }
       ?: if (firstTokenMs > 0) firstTokenMs - streamStartMs else 0L
     val generationMs = (totalLatencyMs - ttfbMs).coerceAtLeast(0L)
-    val maxCtx = model.configValues.maxTokensLong() ?: 0L
+    val maxCtx = (model.instance as? LlmModelInstance)?.engine?.engineConfig?.maxNumTokens?.toLong()
+      ?: model.llmMaxToken.takeIf { it > 0 }?.toLong()
+      ?: model.configValues.maxTokensLong()
+      ?: 0L
     ServerMetrics.addTokens(outputTokens)
     ServerMetrics.recordLatency(totalLatencyMs)
     ServerMetrics.recordTtfb(ttfbMs)
@@ -309,7 +314,7 @@ internal class StreamState(
       format.emitThinkingClose(writer)
     }
 
-    val effectiveMaxTokens = (configSnapshot ?: model.configValues).maxTokensInt()
+    val effectiveMaxTokens = maxOutputTokenOverride ?: (configSnapshot ?: model.configValues).maxTokensInt()
     val nativeCalls = capturedNativeToolCalls.get()
     val convertedNativeCalls = if (nativeCalls != null && nativeCalls.isNotEmpty()) {
       SchemaInjectionBridge.convertNativeToolCalls(nativeCalls)
@@ -326,6 +331,7 @@ internal class StreamState(
       convertedNativeCalls,
       stopSequenceTriggered,
       matchedStopSequence,
+      exactTokens = nativeBench != null,
     )
 
     if (logId != null) {

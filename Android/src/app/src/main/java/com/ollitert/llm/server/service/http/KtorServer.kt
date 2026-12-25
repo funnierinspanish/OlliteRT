@@ -26,6 +26,7 @@ import com.ollitert.llm.server.data.prefs.ClientIpAccessPolicy
 import com.ollitert.llm.server.data.model.Model
 import com.ollitert.llm.server.data.prefs.RequestPrefsSnapshot
 import com.ollitert.llm.server.data.prefs.ServerPrefs
+import com.ollitert.llm.server.data.prefs.isHideHealthLogs
 import com.ollitert.llm.server.service.routes.audioRoutes
 import com.ollitert.llm.server.service.routes.chatRoutes
 import com.ollitert.llm.server.service.routes.managementRoutes
@@ -263,8 +264,7 @@ class KtorServer(
     val response = httpOkJson(
       PayloadBuilders.health(defaultModel, keepAliveUnloadedModelName, includeMetrics),
     )
-    val prefs = ServerPrefs.captureRequestSnapshot(serviceContext)
-    if (prefs.hideHealthLogs) {
+    if (ServerPrefs.isHideHealthLogs(serviceContext)) {
       call.respondHttpResponse(response)
     } else {
       withGetLogging(call) { response }

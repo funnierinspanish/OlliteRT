@@ -254,7 +254,19 @@ internal class InferenceStreamingCoordinator(
             when (event) {
               is StreamEvent.Token -> {
                 try {
-                  state.handleToken(event, format, writer, prompt, configSnapshot, prefs, streamPreview, channel, capturedNativeToolCalls, nativeBenchmarkRef)
+                  state.handleToken(
+                    event,
+                    format,
+                    writer,
+                    prompt,
+                    configSnapshot,
+                    prefs,
+                    streamPreview,
+                    channel,
+                    capturedNativeToolCalls,
+                    nativeBenchmarkRef,
+                    maxOutputTokenOverride = maxOutputToken,
+                  )
                 } catch (e: Exception) {
                   if (logId != null) RequestLogStore.unregisterCancellation(logId)
                   state.markCompleted()

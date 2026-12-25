@@ -22,6 +22,11 @@ import com.google.ai.edge.litertlm.Contents
 import com.ollitert.llm.server.data.model.Model
 import com.ollitert.llm.server.data.model.isThinkingEnabled
 import com.ollitert.llm.server.data.model.llmSupportThinking
+import com.ollitert.llm.server.data.prefs.ConfigKeys
+import com.ollitert.llm.server.data.prefs.DEFAULT_TEMPERATURE
+import com.ollitert.llm.server.data.prefs.DEFAULT_TOPK
+import com.ollitert.llm.server.data.prefs.DEFAULT_TOPP
+import com.ollitert.llm.server.data.prefs.SAMPLER_SEED_CONFIG_KEY
 import com.ollitert.llm.server.data.prefs.thinkingBudgetTokens
 import com.ollitert.llm.server.data.repository.RequestLogStore
 import com.ollitert.llm.server.runtime.NativeBenchmarkSnapshot
@@ -134,17 +139,40 @@ internal class ConversationDispatchSession(
     if (preparedIncrementalUserText != null) {
       Log.i(debugLogTag, "$incrementalReuseLabel requestId=$requestId model=${model.name} userTextLen=${preparedIncrementalUserText?.length}")
     } else {
-      ServerLlmModelHelper.resetConversation(
-        context = context,
-        model = model,
-        supportImage = supportImage,
-        supportAudio = supportAudio,
-        systemInstruction = resolveSystemInstruction(),
+      val resolvedSystemInstruction = resolveSystemInstruction()
+      val hasExplicitSeed = configSnapshot?.containsKey(SAMPLER_SEED_CONFIG_KEY) == true
+      val constrainedDecoding = schemaInjectionProviders.isNotEmpty()
+      val targetSignature = ServerLlmModelHelper.buildConversationSignature(
+        topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK),
+        topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP),
+        temperature = model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE),
+        systemInstruction = resolvedSystemInstruction,
         tools = schemaInjectionProviders,
         initialMessages = schemaInjectionMessages,
-        enableConversationConstrainedDecoding = schemaInjectionProviders.isNotEmpty(),
-        conversationCacheGeneration = preparedCacheGeneration,
+        constrainedDecoding = constrainedDecoding,
+        hasExplicitSeed = hasExplicitSeed,
       )
+      if (ServerLlmModelHelper.canReuseCleanConversation(model, targetSignature)) {
+        if (preparedCacheGeneration != null) {
+          ServerLlmModelHelper.discardCachedTurns(model.name, preparedCacheGeneration!!)
+        } else {
+          ServerLlmModelHelper.invalidateCachedTurns(model.name)
+        }
+        Log.d(debugLogTag, "CLEAN_CONVERSATION_REUSE requestId=$requestId model=${model.name}")
+      } else {
+        ServerLlmModelHelper.resetConversation(
+          context = context,
+          model = model,
+          supportImage = supportImage,
+          supportAudio = supportAudio,
+          systemInstruction = resolvedSystemInstruction,
+          tools = schemaInjectionProviders,
+          initialMessages = schemaInjectionMessages,
+          enableConversationConstrainedDecoding = constrainedDecoding,
+          conversationCacheGeneration = preparedCacheGeneration,
+          hasExplicitSeed = hasExplicitSeed,
+        )
+      }
     }
   }
 

@@ -122,6 +122,21 @@ object ResponseRenderer {
   fun buildChatStreamFirstChunk(chatId: String, modelId: String, now: Long): String =
     "data: ${buildChatChunkJson(chatId, modelId, now, deltaRole = "assistant", deltaContent = "", finishReason = null)}\n\n"
 
+  /** Precomputes the invariant prefix of delta chunks so per-token framing avoids repeated escaping. */
+  fun buildChatStreamDeltaChunkPrefix(chatId: String, modelId: String, now: Long): String =
+    """data: {"id":"$chatId","object":"chat.completion.chunk","created":$now,"model":"${BridgeUtils.escapeSseText(modelId)}","choices":[{"index":0,"delta":{"content":""""
+
+  /** Frames a single token delta using a precomputed [prefix] from [buildChatStreamDeltaChunkPrefix]. */
+  fun appendChatStreamDeltaChunk(prefix: String, token: String): String {
+    val escaped = BridgeUtils.escapeSseText(token)
+    val suffix = """"},"logprobs":null,"finish_reason":null}]}""" + "\n\n"
+    return buildString(prefix.length + escaped.length + suffix.length) {
+      append(prefix)
+      append(escaped)
+      append(suffix)
+    }
+  }
+
   /** Token delta chunk. */
   fun buildChatStreamDeltaChunk(chatId: String, modelId: String, now: Long, token: String): String =
     "data: ${buildChatChunkJson(chatId, modelId, now, deltaRole = null, deltaContent = token, finishReason = null)}\n\n"
@@ -191,7 +206,7 @@ object ResponseRenderer {
       }
     }
     val fr = if (finishReason != null) "\"$finishReason\"" else "null"
-    return """{"id":"$chatId","object":"chat.completion.chunk","created":$now,"model":"$modelId","choices":[{"index":0,"delta":{$deltaFields},"logprobs":null,"finish_reason":$fr}]}"""
+    return """{"id":"$chatId","object":"chat.completion.chunk","created":$now,"model":"${BridgeUtils.escapeSseText(modelId)}","choices":[{"index":0,"delta":{$deltaFields},"logprobs":null,"finish_reason":$fr}]}"""
   }
 
   /**

@@ -412,8 +412,8 @@ internal class ChatCompletionsHandler(
       } else {
         estimateTokens(text)
       }
-      val effectiveMax = (sampler ?: model.configValues).maxTokensInt()
-      val finishReason = FinishReason.infer(completionTokens, effectiveMax)
+      val effectiveMax = effectiveMaxTokens ?: (sampler ?: model.configValues).maxTokensInt()
+      val finishReason = FinishReason.infer(completionTokens, effectiveMax, exact = useNativeCounts)
       val timings = PayloadBuilders.buildTimings(promptTokens, completionTokens)
       val responseJson = json.encodeToString(
         PayloadBuilders.chatResponseWithText(

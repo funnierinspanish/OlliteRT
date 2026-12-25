@@ -40,10 +40,10 @@ object FinishReason {
   // 5% tolerance avoids false negatives at the boundary.
   private const val TOLERANCE = 0.95
 
-  fun infer(completionTokens: Int, maxTokens: Int?): String {
+  fun infer(completionTokens: Int, maxTokens: Int?, exact: Boolean = false): String {
     if (maxTokens == null || maxTokens <= 0) return STOP
     if (completionTokens <= 0) return STOP
-    val threshold = (maxTokens * TOLERANCE).toInt()
+    val threshold = if (exact) maxTokens else (maxTokens * TOLERANCE).toInt()
     return if (completionTokens >= threshold) LENGTH else STOP
   }
 
@@ -53,8 +53,13 @@ object FinishReason {
    * only takes priority over a natural STOP, never over LENGTH (a model that hit
    * max_tokens and happened to spell out a stop sequence is still length-bound).
    */
-  fun inferWithStopSequence(completionTokens: Int, maxTokens: Int?, stopSequenceTriggered: Boolean): String {
-    val base = infer(completionTokens, maxTokens)
+  fun inferWithStopSequence(
+    completionTokens: Int,
+    maxTokens: Int?,
+    stopSequenceTriggered: Boolean,
+    exact: Boolean = false,
+  ): String {
+    val base = infer(completionTokens, maxTokens, exact = exact)
     return if (base == STOP && stopSequenceTriggered) STOP_SEQUENCE else base
   }
 }

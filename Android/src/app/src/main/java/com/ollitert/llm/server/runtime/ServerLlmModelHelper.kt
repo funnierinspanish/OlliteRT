@@ -19,6 +19,7 @@ package com.ollitert.llm.server.runtime
 
 import android.content.Context
 import android.util.Log
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.Engine
@@ -30,6 +31,10 @@ import com.google.ai.edge.litertlm.ToolProvider
 import com.ollitert.llm.server.R
 import com.ollitert.llm.server.data.model.LogLevel
 import com.ollitert.llm.server.data.model.Model
+import com.ollitert.llm.server.data.prefs.ConfigKeys
+import com.ollitert.llm.server.data.prefs.DEFAULT_TEMPERATURE
+import com.ollitert.llm.server.data.prefs.DEFAULT_TOPK
+import com.ollitert.llm.server.data.prefs.DEFAULT_TOPP
 import com.ollitert.llm.server.data.repository.RequestLogStore
 import kotlinx.coroutines.CoroutineScope
 import java.util.concurrent.CancellationException
@@ -45,6 +50,17 @@ private val CONVERSATION_STATUS = Regex("^Failed to create conversation(?: confi
 private const val SENTENCEPIECE_REQUIRED =
   "Constrained decoding is only supported for SentencePiece tokenizer."
 
+data class ConversationSignature(
+  val topK: Int,
+  val topP: Float,
+  val temperature: Float,
+  val systemInstructionText: String?,
+  val hasTools: Boolean,
+  val hasInitialMessages: Boolean,
+  val constrainedDecoding: Boolean,
+  val hasExplicitSeed: Boolean,
+)
+
 data class LlmModelInstance(
   val engine: Engine,
   var conversation: Conversation,
@@ -52,6 +68,8 @@ data class LlmModelInstance(
   val activationDataType: String? = null,
   val speculativeDecodingEnabled: Boolean = false,
   val cpuThreadCount: Int? = null,
+  @Volatile var isConversationClean: Boolean = false,
+  @Volatile var conversationSignature: ConversationSignature? = null,
 )
 
 /**
@@ -120,6 +138,59 @@ object ServerLlmModelHelper {
     )
   }
 
+  fun buildConversationSignature(
+    topK: Int,
+    topP: Float,
+    temperature: Float,
+    systemInstruction: Contents?,
+    tools: List<ToolProvider>,
+    initialMessages: List<Message>,
+    constrainedDecoding: Boolean,
+    hasExplicitSeed: Boolean,
+  ): ConversationSignature {
+    val systemText = systemInstruction?.contents
+      ?.filterIsInstance<Content.Text>()
+      ?.joinToString("\u0000") { it.text }
+      ?.ifEmpty { null }
+    return ConversationSignature(
+      topK = topK,
+      topP = topP,
+      temperature = temperature,
+      systemInstructionText = systemText,
+      hasTools = tools.isNotEmpty(),
+      hasInitialMessages = initialMessages.isNotEmpty(),
+      constrainedDecoding = constrainedDecoding,
+      hasExplicitSeed = hasExplicitSeed,
+    )
+  }
+
+  /** Pure matching rule for clean-conversation reuse (SDK-independent for JVM testing). */
+  internal fun isCleanSignatureMatch(
+    isClean: Boolean,
+    isAlive: Boolean,
+    current: ConversationSignature?,
+    target: ConversationSignature,
+  ): Boolean = isClean && isAlive && !target.hasExplicitSeed && current != null && current == target
+
+  /**
+   * Returns `true` when the active conversation has not yet been used for a turn
+   * and matches [target], allowing the caller to skip an expensive `resetConversation()`.
+   */
+  fun canReuseCleanConversation(model: Model, target: ConversationSignature): Boolean {
+    val instance = model.instance as? LlmModelInstance ?: return false
+    val alive = try {
+      instance.conversation.isAlive
+    } catch (_: Exception) {
+      false
+    }
+    return isCleanSignatureMatch(
+      isClean = instance.isConversationClean,
+      isAlive = alive,
+      current = instance.conversationSignature,
+      target = target,
+    )
+  }
+
   @OptIn(ExperimentalApi::class)
   fun resetConversation(
     context: Context,
@@ -131,6 +202,7 @@ object ServerLlmModelHelper {
     initialMessages: List<Message> = listOf(),
     enableConversationConstrainedDecoding: Boolean = false,
     conversationCacheGeneration: Long? = null,
+    hasExplicitSeed: Boolean = false,
   ) {
     Log.d(TAG, "Resetting conversation for model '${model.name}'")
     if (conversationCacheGeneration != null) {
@@ -141,6 +213,8 @@ object ServerLlmModelHelper {
     val instance = model.instance as? LlmModelInstance
       ?: throw IllegalStateException(context.getString(R.string.error_model_instance_not_initialized))
 
+    instance.isConversationClean = false
+    instance.conversationSignature = null
     try {
       instance.conversation.close()
     } catch (e: Exception) {
@@ -154,6 +228,17 @@ object ServerLlmModelHelper {
         tools = tools,
         initialMessages = initialMessages,
         enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+      )
+      instance.isConversationClean = true
+      instance.conversationSignature = buildConversationSignature(
+        topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK),
+        topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP),
+        temperature = model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE),
+        systemInstruction = systemInstruction,
+        tools = tools,
+        initialMessages = initialMessages,
+        constrainedDecoding = enableConversationConstrainedDecoding,
+        hasExplicitSeed = hasExplicitSeed,
       )
     } catch (failure: Exception) {
       val detail = conversationFailureDetail(context, failure)
@@ -314,6 +399,8 @@ object ServerLlmModelHelper {
     }
 
     cleanUpListeners.putIfAbsent(model.name, cleanUpListener)
+    instance.isConversationClean = false
+    instance.conversationSignature = null
     val conversation = instance.conversation
     val sdkResponseFormat = responseFormatSchema?.let {
       com.google.ai.edge.litertlm.ResponseFormat.json(it)

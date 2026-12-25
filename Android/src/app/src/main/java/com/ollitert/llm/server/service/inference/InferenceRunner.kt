@@ -49,6 +49,7 @@ import com.ollitert.llm.server.data.model.llmSupportAudio
 import com.ollitert.llm.server.data.model.llmSupportImage
 import com.ollitert.llm.server.data.prefs.maxTokensInt
 import com.ollitert.llm.server.data.prefs.maxTokensLong
+import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import com.ollitert.llm.server.service.formats.AnthropicMessagesFormat
 import com.ollitert.llm.server.service.formats.ChatCompletionsFormat
@@ -189,11 +190,14 @@ class InferenceRunner internal constructor(
     frequencyPenalty: Double? = null,
     presencePenalty: Double? = null,
     maxOutputToken: Int? = null,
+    recordMetrics: Boolean = true,
   ): Pair<String?, String?> {
-    // Track input tokens (rough estimate: ~4 chars per token)
-    ServerMetrics.addTokensIn(estimateTokensLong(prompt))
-    // Track request modality
-    ServerMetrics.recordModality(hasImages = images.isNotEmpty(), hasAudio = audioClips.isNotEmpty())
+    if (recordMetrics) {
+      // Track input tokens (rough estimate: ~4 chars per token)
+      ServerMetrics.addTokensIn(estimateTokensLong(prompt))
+      // Track request modality
+      ServerMetrics.recordModality(hasImages = images.isNotEmpty(), hasAudio = audioClips.isNotEmpty())
+    }
 
     val supportImage = model.llmSupportImage && (images.isNotEmpty() || eagerVisionInit)
     val supportAudio = model.llmSupportAudio
@@ -243,7 +247,7 @@ class InferenceRunner internal constructor(
       resetConversation = {
         session.resetConversation(cancellationBridge.cancellationWasAccepted()) {
           inferenceActuallyStarted.set(true)
-          ServerMetrics.onInferenceStarted()
+          if (recordMetrics) ServerMetrics.onInferenceStarted()
         }
       },
       runInference = session::runInference,
@@ -251,7 +255,7 @@ class InferenceRunner internal constructor(
       recoverConversation = session::recoverConversation,
       onInferenceFinished = {
         session.restoreOriginalConfig()
-        if (inferenceActuallyStarted.get()) ServerMetrics.onInferenceCompleted()
+        if (recordMetrics && inferenceActuallyStarted.get()) ServerMetrics.onInferenceCompleted()
       },
       elapsedMs = { SystemClock.elapsedRealtime() },
       onCaughtThrowable = { t -> emitDebugStackTrace(t, "execute", model.name) },
@@ -286,25 +290,30 @@ class InferenceRunner internal constructor(
       val outputTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 }?.toLong() ?: estimatedOutputTokens
       val tokenCountSource = if (nativeBench != null) "native" else "estimated"
       val resolvedTtfbMs = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L } ?: result.ttfbMs
-      if (nativeBench != null && nativeBench.prefillTokenCount > 0) {
-        val delta = inputTokens - estimatedInputTokens
-        if (delta != 0L) ServerMetrics.addTokensIn(delta)
-      }
-      val maxCtx = model.configValues.maxTokensLong() ?: 0L
-      ServerMetrics.addTokens(outputTokens)
-      ServerMetrics.recordLatency(result.totalMs)
-      ServerMetrics.recordTtfb(resolvedTtfbMs)
-      if (resolvedTtfbMs > 0 || nativeBench != null) {
-        ServerMetrics.recordInferenceMetrics(
-          inputTokens = inputTokens,
-          outputTokens = outputTokens,
-          ttfbMs = resolvedTtfbMs,
-          generationMs = (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L),
-          maxContextTokens = maxCtx,
-          nativePrefillSpeed = nativeBench?.prefillTokensPerSecond,
-          nativeDecodeSpeed = nativeBench?.decodeTokensPerSecond,
-          tokenCountSource = tokenCountSource,
-        )
+      val maxCtx = (model.instance as? LlmModelInstance)?.engine?.engineConfig?.maxNumTokens?.toLong()
+        ?: model.llmMaxToken.takeIf { it > 0 }?.toLong()
+        ?: model.configValues.maxTokensLong()
+        ?: 0L
+      if (recordMetrics) {
+        if (nativeBench != null && nativeBench.prefillTokenCount > 0) {
+          val delta = inputTokens - estimatedInputTokens
+          if (delta != 0L) ServerMetrics.addTokensIn(delta)
+        }
+        ServerMetrics.addTokens(outputTokens)
+        ServerMetrics.recordLatency(result.totalMs)
+        ServerMetrics.recordTtfb(resolvedTtfbMs)
+        if (resolvedTtfbMs > 0 || nativeBench != null) {
+          ServerMetrics.recordInferenceMetrics(
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
+            ttfbMs = resolvedTtfbMs,
+            generationMs = (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L),
+            maxContextTokens = maxCtx,
+            nativePrefillSpeed = nativeBench?.prefillTokensPerSecond,
+            nativeDecodeSpeed = nativeBench?.decodeTokensPerSecond,
+            tokenCountSource = tokenCountSource,
+          )
+        }
       }
       emitDebugInferenceLog(inputTokens, outputTokens, resolvedTtfbMs, (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L), result.totalMs, model.name, prefs)
       logEvent("request_done id=$requestId endpoint=$endpoint totalMs=${result.totalMs} ttfbMs=$resolvedTtfbMs outputChars=$outputLen tokensIn=$inputTokens tokensOut=$outputTokens tokenSource=$tokenCountSource")
@@ -541,7 +550,33 @@ class InferenceRunner internal constructor(
   @WorkerThread
   fun warmUpModel(model: Model) {
     InferenceWarmupHelper.warmUpModel(context, model) { m, p, reqId, ep, timeout, eagerVision, maxOutputToken ->
-      runLlm(m, p, reqId, ep, timeoutSeconds = timeout, eagerVisionInit = eagerVision, maxOutputToken = maxOutputToken)
+      runLlm(
+        m,
+        p,
+        reqId,
+        ep,
+        timeoutSeconds = timeout,
+        eagerVisionInit = eagerVision,
+        maxOutputToken = maxOutputToken,
+        recordMetrics = false,
+      )
+    }
+    // Leave the server with a clean conversation after warmup so the first real request
+    // can skip an extra resetConversation() (~740ms on Pixel 9 Pro XL).
+    synchronized(inferenceLock) {
+      if (model.instance is LlmModelInstance) {
+        try {
+          ServerLlmModelHelper.resetConversation(
+            context = context,
+            model = model,
+            supportImage = model.initializedWithVision,
+            supportAudio = model.llmSupportAudio,
+            systemInstruction = buildSystemInstruction(model.prefsKey),
+          )
+        } catch (e: Exception) {
+          Log.w(TAG, "Post-warmup conversation reset skipped: ${e.message}")
+        }
+      }
     }
   }
 
