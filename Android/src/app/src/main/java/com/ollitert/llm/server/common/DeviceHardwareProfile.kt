@@ -19,6 +19,7 @@ package com.ollitert.llm.server.common
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import com.ollitert.llm.server.data.prefs.ConfigKeys
 import java.io.File
 
 private const val GIB = 1024L * 1024 * 1024
@@ -110,6 +111,30 @@ object DeviceHardwareProfile {
       }
       DeviceTier.STANDARD -> baseMaxTokens
     }
+  }
+
+  /**
+   * Resolves effective UI/reset default values by layering RAM-tier context and
+   * speculative-decoding defaults onto the model's base allowlist defaults.
+   */
+  fun resolveEffectiveDefaults(
+    baseDefaults: Map<String, Any>,
+    modelMaxContextLength: Int?,
+    supportsSpeculativeDecoding: Boolean,
+    profile: DeviceTierProfile,
+  ): Map<String, Any> {
+    val updated = baseDefaults.toMutableMap()
+    val baseMaxTokens = (baseDefaults[ConfigKeys.MAX_TOKENS.id] as? Number)?.toInt()
+    if (baseMaxTokens != null && baseMaxTokens > 0) {
+      val resolvedMax = resolveDefaultMaxTokens(baseMaxTokens, modelMaxContextLength, profile)
+      if (resolvedMax > 0) {
+        updated[ConfigKeys.MAX_TOKENS.id] = resolvedMax
+      }
+    }
+    if (supportsSpeculativeDecoding) {
+      updated[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id] = profile.defaultSpeculativeDecoding
+    }
+    return updated.toMap()
   }
 
   /**

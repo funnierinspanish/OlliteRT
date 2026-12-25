@@ -69,12 +69,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ollitert.llm.server.R
+import com.ollitert.llm.server.common.DeviceHardwareProfile
 import com.ollitert.llm.server.data.model.Accelerator
 import com.ollitert.llm.server.data.model.Model
+import com.ollitert.llm.server.data.model.ModelCapability
 import com.ollitert.llm.server.data.model.llmSupportThinking
 import com.ollitert.llm.server.data.prefs.ConfigKeys
 import com.ollitert.llm.server.data.prefs.DEFAULT_THINKING_BUDGET_TOKENS
 import com.ollitert.llm.server.data.prefs.NumberSliderConfig
+import com.ollitert.llm.server.data.prefs.ServerPrefs
 import com.ollitert.llm.server.data.prefs.configSpeculativeDecodingEnabled
 import com.ollitert.llm.server.data.prefs.configTemperature
 import com.ollitert.llm.server.data.prefs.configThinkingEnabled
@@ -112,43 +115,6 @@ fun InferenceSettingsSheet(
 
   val configValues = model.configValues
 
-  var temperature by remember {
-    mutableFloatStateOf(configValues.configTemperature() ?: 1.0f)
-  }
-  var maxTokens by remember {
-    mutableIntStateOf(configValues.maxTokensInt() ?: 1024)
-  }
-  var topK by remember {
-    mutableIntStateOf(configValues.configTopK() ?: 40)
-  }
-  var topP by remember {
-    mutableFloatStateOf(configValues.configTopP() ?: 0.95f)
-  }
-  var enableThinking by remember {
-    mutableStateOf(configValues.configThinkingEnabled() ?: false)
-  }
-  var thinkingBudget by remember {
-    mutableIntStateOf(configValues.thinkingBudgetTokens() ?: DEFAULT_THINKING_BUDGET_TOKENS)
-  }
-  var enableSpeculativeDecoding by remember {
-    mutableStateOf(configValues.configSpeculativeDecodingEnabled() ?: false)
-  }
-
-  val availableAccelerators = model.accelerators.ifEmpty { listOf(Accelerator.GPU) }
-  val gpuAccessible = GpuAvailability.isOpenClAccessible
-  var selectedAccelerator by remember {
-    val current = configValues[ConfigKeys.ACCELERATOR.id]?.toString() ?: ""
-    val matched = availableAccelerators.find { it.label.equals(current, ignoreCase = true) }
-    val resolved = matched ?: availableAccelerators.first()
-    val effective = if (resolved == Accelerator.GPU && !gpuAccessible) {
-      availableAccelerators.find { it == Accelerator.CPU } ?: resolved
-    } else {
-      resolved
-    }
-    mutableStateOf(effective)
-  }
-  var showGpuInfoDialog by remember { mutableStateOf(false) }
-
   val limits = remember(model) {
     fun range(key: com.ollitert.llm.server.data.prefs.ConfigKey): Pair<Float, Float>? {
       val c = model.configs.find { it.key == key }
@@ -166,9 +132,71 @@ fun InferenceSettingsSheet(
   val topKRange = limits.getValue("topK")
   val topPRange = limits.getValue("topP")
 
-  val defaults = remember(model) {
-    model.configs.associate { it.key.id to it.defaultValue }
+  val deviceProfile = remember(context) {
+    DeviceHardwareProfile.detectCurrentProfile(context)
   }
+  val defaults = remember(model, deviceProfile) {
+    DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = model.configs.associate { it.key.id to it.defaultValue },
+      modelMaxContextLength = maxTokensRange.second.toInt(),
+      supportsSpeculativeDecoding = ModelCapability.SPECULATIVE_DECODING in model.capabilities,
+      profile = deviceProfile,
+    )
+  }
+  val savedConfig = remember(model.prefsKey) {
+    try {
+      ServerPrefs.getInferenceConfig(context, model.prefsKey)
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  var temperature by remember {
+    mutableFloatStateOf(configValues.configTemperature() ?: 1.0f)
+  }
+  var maxTokens by remember {
+    val initialMax = if (savedConfig?.containsKey(ConfigKeys.MAX_TOKENS.id) == true) {
+      configValues.maxTokensInt() ?: defaults.maxTokensInt() ?: 1024
+    } else {
+      defaults.maxTokensInt() ?: configValues.maxTokensInt() ?: 1024
+    }
+    mutableIntStateOf(initialMax)
+  }
+  var topK by remember {
+    mutableIntStateOf(configValues.configTopK() ?: 40)
+  }
+  var topP by remember {
+    mutableFloatStateOf(configValues.configTopP() ?: 0.95f)
+  }
+  var enableThinking by remember {
+    mutableStateOf(configValues.configThinkingEnabled() ?: false)
+  }
+  var thinkingBudget by remember {
+    mutableIntStateOf(configValues.thinkingBudgetTokens() ?: DEFAULT_THINKING_BUDGET_TOKENS)
+  }
+  var enableSpeculativeDecoding by remember {
+    val initialSpecDec = if (savedConfig?.containsKey(ConfigKeys.ENABLE_SPECULATIVE_DECODING.id) == true) {
+      configValues.configSpeculativeDecodingEnabled() ?: false
+    } else {
+      defaults.configSpeculativeDecodingEnabled() ?: false
+    }
+    mutableStateOf(initialSpecDec)
+  }
+
+  val availableAccelerators = model.accelerators.ifEmpty { listOf(Accelerator.GPU) }
+  val gpuAccessible = GpuAvailability.isOpenClAccessible
+  var selectedAccelerator by remember {
+    val current = configValues[ConfigKeys.ACCELERATOR.id]?.toString() ?: ""
+    val matched = availableAccelerators.find { it.label.equals(current, ignoreCase = true) }
+    val resolved = matched ?: availableAccelerators.first()
+    val effective = if (resolved == Accelerator.GPU && !gpuAccessible) {
+      availableAccelerators.find { it == Accelerator.CPU } ?: resolved
+    } else {
+      resolved
+    }
+    mutableStateOf(effective)
+  }
+  var showGpuInfoDialog by remember { mutableStateOf(false) }
 
   var showResetDialog by remember { mutableStateOf(false) }
 

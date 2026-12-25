@@ -81,6 +81,23 @@ class LiteRtCacheManagerTest {
     val gib = 1024L * 1024 * 1024
     assertEquals(2L * gib, LiteRtCacheManager.maxCacheBytesForStorage(64_000_000_000L))
     assertEquals(4L * gib, LiteRtCacheManager.maxCacheBytesForStorage(128_000_000_000L))
+    assertEquals(6L * gib, LiteRtCacheManager.maxCacheBytesForStorage(256_000_000_000L))
+  }
+
+  @Test
+  fun enforceCacheBudgetEvictsOlderEntriesAfterColdCompile() {
+    val oldDir = LiteRtCacheManager.prepareCacheDir(cacheRoot, "old_model", "v1", maxCacheBytes = 10_000L, nowMs = 1_000L)!!
+    File(oldDir, "weights.cache").writeBytes(ByteArray(600))
+
+    val activeDir = LiteRtCacheManager.prepareCacheDir(cacheRoot, "new_model", "v1", maxCacheBytes = 10_000L, nowMs = 2_000L)!!
+    // Simulate Engine.initialize() writing a large compiled cache after prepareCacheDir().
+    File(activeDir, "compiled.cache").writeBytes(ByteArray(900))
+    assertTrue(oldDir.exists())
+
+    LiteRtCacheManager.enforceCacheBudget(cacheRoot, "new_model", "v1", maxCacheBytes = 1_000L)
+
+    assertFalse("older cache dir should be evicted after post-init growth", oldDir.exists())
+    assertTrue("active cache dir must be preserved", activeDir.exists())
   }
 
   @Test

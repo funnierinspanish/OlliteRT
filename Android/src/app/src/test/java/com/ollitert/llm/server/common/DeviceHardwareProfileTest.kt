@@ -16,6 +16,7 @@
 
 package com.ollitert.llm.server.common
 
+import com.ollitert.llm.server.data.prefs.ConfigKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -72,6 +73,61 @@ class DeviceHardwareProfileTest {
     val low = DeviceHardwareProfile.profileForTier(DeviceTier.LOW_RAM)
     assertEquals(2_048, DeviceHardwareProfile.resolveDefaultMaxTokens(4_096, 32_000, low))
     assertEquals(1_024, DeviceHardwareProfile.resolveDefaultMaxTokens(1_024, 4_096, low))
+  }
+
+  @Test
+  fun resolveEffectiveDefaultsLayersTierContextAndSpecDec() {
+    val base = mapOf<String, Any>(
+      ConfigKeys.TEMPERATURE.id to 1.0f,
+      ConfigKeys.MAX_TOKENS.id to 4_000,
+      ConfigKeys.ENABLE_SPECULATIVE_DECODING.id to false,
+    )
+
+    val high = DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = base,
+      modelMaxContextLength = 32_000,
+      supportsSpeculativeDecoding = true,
+      profile = DeviceHardwareProfile.profileForTier(DeviceTier.HIGH_RAM),
+    )
+    assertEquals(16_384, high[ConfigKeys.MAX_TOKENS.id])
+    assertEquals(true, high[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id])
+    assertEquals(1.0f, high[ConfigKeys.TEMPERATURE.id])
+
+    val highNoMtp = DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = base,
+      modelMaxContextLength = 8_192,
+      supportsSpeculativeDecoding = false,
+      profile = DeviceHardwareProfile.profileForTier(DeviceTier.HIGH_RAM),
+    )
+    assertEquals(8_192, highNoMtp[ConfigKeys.MAX_TOKENS.id])
+    assertEquals(false, highNoMtp[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id])
+
+    val mid = DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = base,
+      modelMaxContextLength = 32_000,
+      supportsSpeculativeDecoding = true,
+      profile = DeviceHardwareProfile.profileForTier(DeviceTier.MID_RAM),
+    )
+    assertEquals(8_192, mid[ConfigKeys.MAX_TOKENS.id])
+    assertEquals(true, mid[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id])
+
+    val low = DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = base,
+      modelMaxContextLength = 32_000,
+      supportsSpeculativeDecoding = true,
+      profile = DeviceHardwareProfile.profileForTier(DeviceTier.LOW_RAM),
+    )
+    assertEquals(2_048, low[ConfigKeys.MAX_TOKENS.id])
+    assertEquals(false, low[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id])
+
+    val standard = DeviceHardwareProfile.resolveEffectiveDefaults(
+      baseDefaults = base,
+      modelMaxContextLength = 32_000,
+      supportsSpeculativeDecoding = true,
+      profile = DeviceHardwareProfile.profileForTier(DeviceTier.STANDARD),
+    )
+    assertEquals(4_000, standard[ConfigKeys.MAX_TOKENS.id])
+    assertEquals(false, standard[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id])
   }
 
   @Test

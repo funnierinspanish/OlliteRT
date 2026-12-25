@@ -16,6 +16,8 @@
 
 package com.ollitert.llm.server.service.routes
 
+import com.ollitert.llm.server.service.*
+import com.ollitert.llm.server.service.MemorySnapshotSampler
 import com.ollitert.llm.server.service.http.*
 import com.ollitert.llm.server.service.inference.*
 
@@ -57,6 +59,7 @@ internal fun Routing.managementRoutes(server: KtorServer) {
 
     get("/metrics") {
       withGetLogging(call) {
+        MemorySnapshotSampler.sampleIfStale(serviceContext)
         val body = PrometheusRenderer.render()
         HttpResponse.PlainText(200, PrometheusRenderer.CONTENT_TYPE, body)
       }

@@ -454,6 +454,9 @@ object LiteRtEngineFactory {
           cpuThreadCount = step.cpuThreadCount,
         )
         model.instance = instance
+        if (persistentCacheDir != null) {
+          LiteRtCacheManager.enforceCacheBudget(context, model)
+        }
         val suffix = buildString {
           if (precisionLabel != ActivationPrecision.DEFAULT.label) append(" $precisionLabel")
           if (step.speculativeDecoding) append(" MTP")

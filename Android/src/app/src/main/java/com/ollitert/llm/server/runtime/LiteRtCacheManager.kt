@@ -29,9 +29,11 @@ private const val CACHE_ROOT_DIR_NAME = "litert_cache"
 private const val LAST_USED_MARKER = ".last_used"
 private const val GIB = 1024L * 1024 * 1024
 private const val HUNDRED_GB_DECIMAL = 100_000_000_000L
+private const val TWO_HUNDRED_GB_DECIMAL = 200_000_000_000L
 private const val MIN_CACHE_CAP_BYTES = 1L * GIB
 private const val SMALL_DEVICE_CACHE_CAP_BYTES = 2L * GIB
 private const val LARGE_DEVICE_CACHE_CAP_BYTES = 4L * GIB
+private const val XLARGE_DEVICE_CACHE_CAP_BYTES = 6L * GIB
 private val SAFE_KEY_REGEX = Regex("[^a-zA-Z0-9._-]")
 
 /**
@@ -92,16 +94,17 @@ object LiteRtCacheManager {
 
   /**
    * Computes a device-appropriate cache ceiling based on `/data` total size:
-   * 4 GiB on >= 100 GB devices (Pixel 9 Pro XL / Pixel 6 Pro), 2 GiB on smaller
-   * devices (Pixel 3 64 GB), bounded within [1 GiB, 4 GiB].
+   * 6 GiB on >= 200 GB devices (Pixel 9 Pro XL 256 GB), 4 GiB on >= 100 GB devices
+   * (Pixel 6 Pro / 128 GB), and 2 GiB on smaller devices (Pixel 3 64 GB), bounded
+   * within [1 GiB, 6 GiB].
    */
   fun maxCacheBytesForStorage(totalDataBytes: Long): Long {
-    val raw = if (totalDataBytes >= HUNDRED_GB_DECIMAL) {
-      LARGE_DEVICE_CACHE_CAP_BYTES
-    } else {
-      SMALL_DEVICE_CACHE_CAP_BYTES
+    val raw = when {
+      totalDataBytes >= TWO_HUNDRED_GB_DECIMAL -> XLARGE_DEVICE_CACHE_CAP_BYTES
+      totalDataBytes >= HUNDRED_GB_DECIMAL -> LARGE_DEVICE_CACHE_CAP_BYTES
+      else -> SMALL_DEVICE_CACHE_CAP_BYTES
     }
-    return raw.coerceIn(MIN_CACHE_CAP_BYTES, LARGE_DEVICE_CACHE_CAP_BYTES)
+    return raw.coerceIn(MIN_CACHE_CAP_BYTES, XLARGE_DEVICE_CACHE_CAP_BYTES)
   }
 
   /**
@@ -150,6 +153,37 @@ object LiteRtCacheManager {
       Log.i(TAG, "Using persistent LiteRT cacheDir=${prepared.absolutePath} (cap=${maxBytes / (1024 * 1024)}MiB)")
     }
     return prepared
+  }
+
+  /**
+   * Enforces the LRU cache ceiling after engine initialization writes new compiled
+   * artifacts into [versionKey]'s cache directory. The active directory is preserved.
+   */
+  internal fun enforceCacheBudget(
+    cacheRoot: File,
+    modelNormalizedName: String,
+    versionKey: String,
+    maxCacheBytes: Long,
+  ) {
+    val targetDir = cacheDirFor(cacheRoot, modelNormalizedName, versionKey)
+    if (!targetDir.isDirectory) return
+    evictLruIfNeeded(cacheRoot, targetDir, maxCacheBytes)
+  }
+
+  fun enforceCacheBudget(context: Context, model: Model) {
+    try {
+      val root = cacheRoot(context)
+      val totalDataBytes = StatFs(Environment.getDataDirectory().path).totalBytes
+      val maxBytes = maxCacheBytesForStorage(totalDataBytes)
+      enforceCacheBudget(
+        cacheRoot = root,
+        modelNormalizedName = model.normalizedName,
+        versionKey = cacheVersionKey(model),
+        maxCacheBytes = maxBytes,
+      )
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to enforce LiteRT cache budget for '${model.name}': ${e.message}")
+    }
   }
 
   /**
