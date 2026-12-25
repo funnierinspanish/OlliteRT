@@ -24,6 +24,7 @@ import com.ollitert.llm.server.service.formats.ChatCompletionsFormat
 import com.ollitert.llm.server.service.http.ResponseRenderer
 import com.ollitert.llm.server.service.http.SseWriter
 import com.ollitert.llm.server.service.inference.BridgeUtils
+import com.ollitert.llm.server.service.inference.ConversationDispatchSession
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -131,5 +132,25 @@ class PerformanceAuditFixesTest {
 
     assertEquals(1, RequestLogStore.entries.value.size)
     assertTrue(RequestLogStore.entries.value.first().isGenerating)
+  }
+
+  @Test
+  fun postResponseResetTriggersOnlyForNonReusableTurns() {
+    assertFalse(
+      ConversationDispatchSession.shouldSchedulePostResponseReset(
+        hasImages = false,
+        hasAudio = false,
+        hasTools = false,
+        hasResponseFormatSchema = false,
+        stopSequenceTriggered = false,
+        conversationReusable = true,
+      )
+    )
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(true, false, false, false, false, true))
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(false, true, false, false, false, true))
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(false, false, true, false, false, true))
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(false, false, false, true, false, true))
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(false, false, false, false, true, true))
+    assertTrue(ConversationDispatchSession.shouldSchedulePostResponseReset(false, false, false, false, false, false))
   }
 }

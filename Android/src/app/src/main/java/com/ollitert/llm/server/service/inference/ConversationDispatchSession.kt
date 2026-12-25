@@ -273,4 +273,26 @@ internal class ConversationDispatchSession(
     } else {
       buildSystemInstruction(model.prefsKey)
     }
+
+  companion object {
+    /**
+     * Returns `true` when this request cannot extend multi-turn KV-cache state, so resetting
+     * the native conversation asynchronously right after the response finishes hides reset
+     * latency without sacrificing KV-cache reuse.
+     */
+    internal fun shouldSchedulePostResponseReset(
+      hasImages: Boolean,
+      hasAudio: Boolean,
+      hasTools: Boolean,
+      hasResponseFormatSchema: Boolean,
+      stopSequenceTriggered: Boolean,
+      conversationReusable: Boolean,
+    ): Boolean =
+      !conversationReusable ||
+        stopSequenceTriggered ||
+        hasImages ||
+        hasAudio ||
+        hasTools ||
+        hasResponseFormatSchema
+  }
 }

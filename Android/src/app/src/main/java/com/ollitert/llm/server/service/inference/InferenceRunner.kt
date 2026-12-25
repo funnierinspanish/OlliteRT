@@ -317,6 +317,22 @@ class InferenceRunner internal constructor(
       }
       emitDebugInferenceLog(inputTokens, outputTokens, resolvedTtfbMs, (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L), result.totalMs, model.name, prefs)
       logEvent("request_done id=$requestId endpoint=$endpoint totalMs=${result.totalMs} ttfbMs=$resolvedTtfbMs outputChars=$outputLen tokensIn=$inputTokens tokensOut=$outputTokens tokenSource=$tokenCountSource")
+      if (ConversationDispatchSession.shouldSchedulePostResponseReset(
+          hasImages = images.isNotEmpty(),
+          hasAudio = audioClips.isNotEmpty(),
+          hasTools = schemaInjectionProviders.isNotEmpty(),
+          hasResponseFormatSchema = responseFormatSchema != null,
+          stopSequenceTriggered = false,
+          conversationReusable = true,
+        )
+      ) {
+        schedulePostResponseReset(
+          model = model,
+          supportImage = supportImage,
+          supportAudio = supportAudio,
+          expectedInstance = model.instance as? LlmModelInstance,
+        )
+      }
       // Prepend thinking content wrapped in <think> tags if present
       val output = if (!result.thinking.isNullOrEmpty()) {
         "<think>${result.thinking}</think>${result.output.orEmpty()}"
@@ -324,6 +340,38 @@ class InferenceRunner internal constructor(
         result.output
       }
       output to null
+    }
+  }
+
+  internal fun schedulePostResponseReset(
+    model: Model,
+    supportImage: Boolean,
+    supportAudio: Boolean,
+    expectedInstance: LlmModelInstance?,
+  ) {
+    if (expectedInstance == null) return
+    try {
+      executor.execute {
+        synchronized(inferenceLock) {
+          val current = model.instance as? LlmModelInstance ?: return@synchronized
+          if (current !== expectedInstance || current.isConversationClean || ServerMetrics.isInferring.value) {
+            return@synchronized
+          }
+          try {
+            ServerLlmModelHelper.resetConversation(
+              context = context,
+              model = model,
+              supportImage = supportImage,
+              supportAudio = supportAudio,
+              systemInstruction = buildSystemInstruction(model.prefsKey),
+            )
+          } catch (e: Exception) {
+            Log.w(TAG, "Post-response conversation reset skipped: ${e.message}")
+          }
+        }
+      }
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+      // Executor shutting down during service stop.
     }
   }
 

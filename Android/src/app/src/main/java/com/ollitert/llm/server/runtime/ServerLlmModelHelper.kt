@@ -18,6 +18,7 @@
 package com.ollitert.llm.server.runtime
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -205,6 +206,7 @@ object ServerLlmModelHelper {
     hasExplicitSeed: Boolean = false,
   ) {
     Log.d(TAG, "Resetting conversation for model '${model.name}'")
+    val resetStartMs = SystemClock.elapsedRealtime()
     if (conversationCacheGeneration != null) {
       discardCachedTurns(model.name, conversationCacheGeneration)
     } else {
@@ -212,6 +214,17 @@ object ServerLlmModelHelper {
     }
     val instance = model.instance as? LlmModelInstance
       ?: throw IllegalStateException(context.getString(R.string.error_model_instance_not_initialized))
+
+    val targetSignature = buildConversationSignature(
+      topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK),
+      topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP),
+      temperature = model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE),
+      systemInstruction = systemInstruction,
+      tools = tools,
+      initialMessages = initialMessages,
+      constrainedDecoding = enableConversationConstrainedDecoding,
+      hasExplicitSeed = hasExplicitSeed,
+    )
 
     instance.isConversationClean = false
     instance.conversationSignature = null
@@ -230,16 +243,7 @@ object ServerLlmModelHelper {
         enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
       )
       instance.isConversationClean = true
-      instance.conversationSignature = buildConversationSignature(
-        topK = model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK),
-        topP = model.getFloatConfigValue(key = ConfigKeys.TOPP, defaultValue = DEFAULT_TOPP),
-        temperature = model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE),
-        systemInstruction = systemInstruction,
-        tools = tools,
-        initialMessages = initialMessages,
-        constrainedDecoding = enableConversationConstrainedDecoding,
-        hasExplicitSeed = hasExplicitSeed,
-      )
+      instance.conversationSignature = targetSignature
     } catch (failure: Exception) {
       val detail = conversationFailureDetail(context, failure)
       val event = context.getString(R.string.logs_event_conversation_reset_failed, detail)
@@ -266,7 +270,7 @@ object ServerLlmModelHelper {
       discardFailedInstance(model, instance)
       throw fatal
     }
-    Log.d(TAG, "Resetting done")
+    Log.d(TAG, "Resetting done in ${SystemClock.elapsedRealtime() - resetStartMs}ms")
   }
 
   private fun discardFailedInstance(model: Model, instance: LlmModelInstance) {

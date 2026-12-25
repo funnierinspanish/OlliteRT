@@ -368,6 +368,8 @@ class ModelLifecycle(
       if (instance == null) {
         false
       } else {
+        instance.isConversationClean = false
+        instance.conversationSignature = null
         try {
           instance.conversation.close()
         } catch (e: Exception) {

@@ -31,6 +31,7 @@ import com.ollitert.llm.server.data.prefs.STREAM_OUTER_TIMEOUT_SAFETY_BUFFER_SEC
 import com.ollitert.llm.server.data.prefs.ServerPrefs
 import com.ollitert.llm.server.data.model.llmSupportAudio
 import com.ollitert.llm.server.data.model.llmSupportImage
+import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import com.ollitert.llm.server.service.formats.StreamingFormat
 import com.ollitert.llm.server.service.http.HttpResponse
@@ -311,7 +312,45 @@ internal class InferenceStreamingCoordinator(
       } finally {
         state.markCompleted()
         state.markMetricsCompleted()
-        if (state.inferenceStarted) state.finishConversation(isReusable = false)
+        if (state.inferenceStarted) {
+          state.finishConversation(isReusable = false)
+          if (ConversationDispatchSession.shouldSchedulePostResponseReset(
+              hasImages = images.isNotEmpty(),
+              hasAudio = audioClips.isNotEmpty(),
+              hasTools = schemaInjectionProviders.isNotEmpty(),
+              hasResponseFormatSchema = responseFormatSchema != null,
+              stopSequenceTriggered = state.stopSequenceTriggered,
+              conversationReusable = !state.stopSequenceTriggered,
+            )
+          ) {
+            val expectedInstance = model.instance as? LlmModelInstance
+            if (expectedInstance != null) {
+              try {
+                executor.execute {
+                  synchronized(inferenceLock) {
+                    val current = model.instance as? LlmModelInstance ?: return@synchronized
+                    if (current !== expectedInstance || current.isConversationClean || ServerMetrics.isInferring.value) {
+                      return@synchronized
+                    }
+                    try {
+                      ServerLlmModelHelper.resetConversation(
+                        context = context,
+                        model = model,
+                        supportImage = supportImage,
+                        supportAudio = supportAudio,
+                        systemInstruction = buildSystemInstruction(model.prefsKey),
+                      )
+                    } catch (e: Exception) {
+                      Log.w(TAG, "Post-response conversation reset skipped: ${e.message}")
+                    }
+                  }
+                }
+              } catch (_: java.util.concurrent.RejectedExecutionException) {
+                // Executor shutting down during service stop.
+              }
+            }
+          }
+        }
         heartbeatJob?.cancel()
         heartbeatScope?.cancel()
       }
