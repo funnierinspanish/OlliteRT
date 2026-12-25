@@ -45,7 +45,14 @@ private val CONVERSATION_STATUS = Regex("^Failed to create conversation(?: confi
 private const val SENTENCEPIECE_REQUIRED =
   "Constrained decoding is only supported for SentencePiece tokenizer."
 
-data class LlmModelInstance(val engine: Engine, var conversation: Conversation)
+data class LlmModelInstance(
+  val engine: Engine,
+  var conversation: Conversation,
+  val effectiveBackend: String = "",
+  val activationDataType: String? = null,
+  val speculativeDecodingEnabled: Boolean = false,
+  val cpuThreadCount: Int? = null,
+)
 
 /**
  * High-level coordinator facade for native LiteRT-LM model execution, lifecycle,

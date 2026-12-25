@@ -213,6 +213,18 @@ object ServerMetrics {
   private val _activeAccelerator = sessionFlow<String?>(null)
   val activeAccelerator: StateFlow<String?> = _activeAccelerator.asStateFlow()
 
+  /** Active LiteRT activation data type (e.g. "FLOAT16", "default") for the loaded model. */
+  private val _activeActivationDataType = sessionFlow<String?>(null)
+  val activeActivationDataType: StateFlow<String?> = _activeActivationDataType.asStateFlow()
+
+  /** Active CPU thread count pinned for CPU execution/fallback, or null if unset. */
+  private val _activeCpuThreadCount = sessionFlow<Int?>(null)
+  val activeCpuThreadCount: StateFlow<Int?> = _activeCpuThreadCount.asStateFlow()
+
+  /** Detected device RAM tier label (e.g. "high_ram", "mid_ram", "low_ram"). */
+  private val _deviceTier = sessionFlow<String?>(null)
+  val deviceTier: StateFlow<String?> = _deviceTier.asStateFlow()
+
   // Mirrors model.isThinkingEnabled for UI observation. Updated in ServerService
   // after model load and after config changes (updateConfigValues).
   private val _thinkingEnabled = sessionFlow(false)
@@ -406,6 +418,18 @@ object ServerMetrics {
 
   fun setActiveAccelerator(accelerator: String?) {
     _activeAccelerator.value = accelerator
+  }
+
+  fun setActiveActivationDataType(dataType: String?) {
+    _activeActivationDataType.value = dataType
+  }
+
+  fun setActiveCpuThreadCount(threadCount: Int?) {
+    _activeCpuThreadCount.value = threadCount
+  }
+
+  fun setDeviceTier(tier: String?) {
+    _deviceTier.value = tier
   }
 
   fun onCpuFallbackStarted() {

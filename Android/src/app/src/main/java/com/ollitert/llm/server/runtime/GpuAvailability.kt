@@ -27,60 +27,112 @@ import java.io.File
 
 private const val TAG = "OlliteRT.GpuAvailability"
 
+data class OpenClProbeResult(
+  val accessible: Boolean,
+  val loadedLibrary: String?,
+  val attempts: List<String>,
+  val foundPaths: List<String>,
+)
+
 object GpuAvailability {
-  // The SDK's sampler uses dlopen("libOpenCL.so") without a full path. On some
-  // devices (Pixel 5), the library exists only in /vendor/lib64/ which is not
-  // accessible from the app's linker namespace even though File.exists() returns
-  // true (because /system/vendor/ is a symlink to /vendor/).
-  val isOpenClAccessible: Boolean by lazy {
-    Log.i(TAG, "OpenCL probe: device=${Build.DEVICE} model=${Build.MODEL} " +
-      "SOC=$SOC SDK=${Build.VERSION.SDK_INT}")
+  internal val CANDIDATE_LIBRARIES: List<String> = listOf(
+    "OpenCL",
+    "OpenCL-pixel",
+    "GLES_mali",
+    "OpenCL_adreno",
+  )
 
-    val probeResults = StringBuilder()
+  internal val SEARCH_PATHS: List<String> = listOf(
+    "/system/lib64/libOpenCL.so",
+    "/system/lib/libOpenCL.so",
+    "/system/vendor/lib64/libOpenCL.so",
+    "/system/vendor/lib/libOpenCL.so",
+    "/vendor/lib64/libOpenCL.so",
+    "/vendor/lib/libOpenCL.so",
+    "/system/lib64/libOpenCL-pixel.so",
+    "/system/lib/libOpenCL-pixel.so",
+    "/system/vendor/lib64/libOpenCL-pixel.so",
+    "/system/vendor/lib/libOpenCL-pixel.so",
+    "/vendor/lib64/libOpenCL-pixel.so",
+    "/vendor/lib/libOpenCL-pixel.so",
+    "/system/lib64/libGLES_mali.so",
+    "/system/lib/libGLES_mali.so",
+    "/system/vendor/lib64/libGLES_mali.so",
+    "/system/vendor/lib/libGLES_mali.so",
+    "/vendor/lib64/libGLES_mali.so",
+    "/vendor/lib/libGLES_mali.so",
+    "/system/lib64/libOpenCL_adreno.so",
+    "/system/lib/libOpenCL_adreno.so",
+    "/system/vendor/lib64/libOpenCL_adreno.so",
+    "/system/vendor/lib/libOpenCL_adreno.so",
+    "/vendor/lib64/libOpenCL_adreno.so",
+    "/vendor/lib/libOpenCL_adreno.so",
+  )
 
-    // Step 1: Check if System.loadLibrary can find it (app linker namespace).
-    // This is the most reliable signal — if the app's own classloader can't
-    // load it, the SDK's native dlopen definitely can't either.
-    val javaLoadSuccess = try {
-      System.loadLibrary("OpenCL")
-      probeResults.append("System.loadLibrary=OK; ")
-      true
-    } catch (e: UnsatisfiedLinkError) {
-      probeResults.append("System.loadLibrary=FAIL(${e.message}); ")
-      false
+  /**
+   * Probes candidate OpenCL/vendor GPU library names in linker order.
+   * Linker accessibility ([loadLibrary]) is authoritative; [fileExists] is diagnostic only
+   * because `/vendor` libraries may exist on disk yet be blocked by linker namespaces.
+   */
+  internal fun probeOpenCl(
+    loadLibrary: (String) -> Unit = System::loadLibrary,
+    fileExists: (String) -> Boolean = { File(it).exists() },
+  ): OpenClProbeResult {
+    val attempts = mutableListOf<String>()
+    var loadedLibrary: String? = null
+
+    for (candidate in CANDIDATE_LIBRARIES) {
+      val ok = try {
+        loadLibrary(candidate)
+        attempts.add("$candidate=OK")
+        true
+      } catch (e: UnsatisfiedLinkError) {
+        attempts.add("$candidate=FAIL(${e.message})")
+        false
+      } catch (e: SecurityException) {
+        attempts.add("$candidate=FAIL(${e.message})")
+        false
+      }
+      if (ok) {
+        loadedLibrary = candidate
+        break
+      }
     }
 
-    // Step 2: Check where the library physically exists (diagnostic only).
-    // /system/vendor/ is a symlink to /vendor/ on most devices — both are
-    // blocked by linker namespace restrictions for app processes.
-    val searchPaths = listOf(
-      "/system/lib64/libOpenCL.so",
-      "/system/lib/libOpenCL.so",
-      "/system/vendor/lib64/libOpenCL.so",
-      "/system/vendor/lib/libOpenCL.so",
-      "/vendor/lib64/libOpenCL.so",
-      "/vendor/lib/libOpenCL.so",
+    val foundPaths = SEARCH_PATHS.filter(fileExists)
+    return OpenClProbeResult(
+      accessible = loadedLibrary != null,
+      loadedLibrary = loadedLibrary,
+      attempts = attempts,
+      foundPaths = foundPaths,
     )
-    val foundPaths = searchPaths.filter { File(it).exists() }
-    probeResults.append("paths_found=$foundPaths")
+  }
 
-    // System.loadLibrary is authoritative: if it fails, OpenCL is not usable
-    // regardless of which paths show the file. The file may physically exist
-    // but the linker namespace prevents loading it.
-    val accessible = javaLoadSuccess
-
-    Log.i(TAG, "OpenCL probe result: accessible=$accessible — $probeResults")
-    // Only surface in user-facing Logs tab when something is wrong (probe failed).
-    if (!accessible) {
+  val probeResult: OpenClProbeResult by lazy {
+    Log.i(
+      TAG,
+      "OpenCL probe: device=${Build.DEVICE} model=${Build.MODEL} SOC=$SOC SDK=${Build.VERSION.SDK_INT}",
+    )
+    val result = probeOpenCl()
+    Log.i(
+      TAG,
+      "OpenCL probe result: accessible=${result.accessible}, loaded=${result.loadedLibrary}, " +
+        "attempts=${result.attempts}, paths_found=${result.foundPaths}",
+    )
+    if (!result.accessible) {
       RequestLogStore.addEvent(
-        "OpenCL probe: accessible=$accessible, " +
-          "javaLoad=${if (javaLoadSuccess) "OK" else "FAIL"}, " +
-          "found=${foundPaths.map { it.removePrefix("/system").removePrefix("/") }}",
+        "OpenCL probe: accessible=false, attempts=${result.attempts.joinToString()}, " +
+          "found=${result.foundPaths.map { it.removePrefix("/system").removePrefix("/") }}",
         level = LogLevel.WARNING,
         category = EventCategory.MODEL,
       )
     }
-
-    accessible
+    result
   }
+
+  val isOpenClAccessible: Boolean
+    get() = probeResult.accessible
+
+  val loadedLibraryName: String?
+    get() = probeResult.loadedLibrary
 }

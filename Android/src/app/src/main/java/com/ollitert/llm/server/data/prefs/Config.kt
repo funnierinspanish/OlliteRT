@@ -250,6 +250,7 @@ fun createLlmChatConfigs(
   accelerators: List<Accelerator> = DEFAULT_ACCELERATORS,
   supportThinking: Boolean = false,
   supportSpeculativeDecoding: Boolean = false,
+  defaultSpeculativeDecoding: Boolean = false,
 ): List<Config> {
   var maxTokensConfig: Config =
     LabelConfig(key = ConfigKeys.MAX_TOKENS, defaultValue = "$defaultMaxToken")
@@ -302,7 +303,13 @@ fun createLlmChatConfigs(
     configs.add(BooleanSwitchConfig(key = ConfigKeys.ENABLE_THINKING, defaultValue = false, needReinitialization = false)) // Read at request time, not during Engine init
   }
   if (supportSpeculativeDecoding) {
-    configs.add(BooleanSwitchConfig(key = ConfigKeys.ENABLE_SPECULATIVE_DECODING, defaultValue = false, requiresModelUpdate = true))
+    configs.add(
+      BooleanSwitchConfig(
+        key = ConfigKeys.ENABLE_SPECULATIVE_DECODING,
+        defaultValue = defaultSpeculativeDecoding,
+        requiresModelUpdate = true,
+      )
+    )
   }
   return configs
 }

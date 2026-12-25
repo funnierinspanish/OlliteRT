@@ -33,6 +33,7 @@ import com.ollitert.llm.server.data.model.isThinkingEnabled
 import com.ollitert.llm.server.data.model.llmSupportAudio
 import com.ollitert.llm.server.data.model.llmSupportImage
 import com.ollitert.llm.server.data.model.llmSupportThinking
+import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import com.ollitert.llm.server.service.inference.InferenceRunner
 import com.ollitert.llm.server.service.inference.ModelLifecycle
@@ -99,11 +100,17 @@ internal class ServerModelLoader(
       }
       modelLifecycle.retireOlderVersionsAfterLoad(model)
       ServerMetrics.recordModelLoadTime(SystemClock.elapsedRealtime() - loadStart)
+      val instance = model.instance as? LlmModelInstance
       ServerMetrics.setActiveAccelerator(
-        model.configValues[com.ollitert.llm.server.data.prefs.ConfigKeys.ACCELERATOR.id]?.toString()
+        instance?.effectiveBackend?.takeIf { it.isNotEmpty() }
+          ?: model.configValues[com.ollitert.llm.server.data.prefs.ConfigKeys.ACCELERATOR.id]?.toString()
       )
+      ServerMetrics.setActiveActivationDataType(instance?.activationDataType)
+      ServerMetrics.setActiveCpuThreadCount(instance?.cpuThreadCount)
       ServerMetrics.setThinkingEnabled(model.isThinkingEnabled)
-      ServerMetrics.setSpeculativeDecodingEnabled(model.isSpeculativeDecodingEnabled)
+      ServerMetrics.setSpeculativeDecodingEnabled(
+        instance?.speculativeDecodingEnabled ?: model.isSpeculativeDecodingEnabled
+      )
       ServerMetrics.setInferenceSettings(model.configValues)
       ServerMetrics.onServerRunning(notifState.advertisedHost, notifState.isLoopbackOnly)
       modelLifecycle.resetKeepAliveTimer()

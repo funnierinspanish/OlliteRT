@@ -21,6 +21,7 @@ import android.content.Context
 import android.os.Environment
 import android.os.StatFs
 import android.util.Log
+import com.google.ai.edge.litertlm.ActivationDataType
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -36,7 +37,9 @@ import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
 import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ToolProvider
 import com.ollitert.llm.server.R
+import com.ollitert.llm.server.common.DeviceHardwareProfile
 import com.ollitert.llm.server.common.cleanUpLiteRtErrorMessage
+import com.ollitert.llm.server.common.isPixelDevice
 import com.ollitert.llm.server.common.ServerMetrics
 import com.ollitert.llm.server.data.model.Accelerator
 import com.ollitert.llm.server.data.prefs.ConfigKeys
@@ -206,12 +209,19 @@ object LiteRtEngineFactory {
 
     val gpuAccessible = GpuAvailability.isOpenClAccessible
     val canFallbackToCpu = model.accelerators.contains(Accelerator.CPU)
+    val isTensorG4Plus = DeviceHardwareProfile.isCurrentDeviceTensorG4OrNewer()
+    val hasTensorNpuDispatch = DeviceHardwareProfile.hasTensorNpuDispatchLibrary(
+      context.applicationInfo.nativeLibraryDir,
+    )
 
-    Log.i(TAG, "Backend selection: requested=$accelerator, openCL=$gpuAccessible, " +
-      "cpuFallbackAvailable=$canFallbackToCpu, accelerators=${model.accelerators}")
+    Log.i(TAG, "Backend selection: requested=$accelerator, openCL=$gpuAccessible " +
+      "(lib=${GpuAvailability.loadedLibraryName}), tensorG4+=$isTensorG4Plus, " +
+      "tensorNpuDispatch=$hasTensorNpuDispatch, cpuFallbackAvailable=$canFallbackToCpu, " +
+      "accelerators=${model.accelerators}")
     if (ServerPrefs.isVerboseDebugEnabled(context)) {
       RequestLogStore.addEvent(
-        "Backend: requested=$accelerator, OpenCL=${if (gpuAccessible) "OK" else "unavailable"}, " +
+        "Backend: requested=$accelerator, OpenCL=${if (gpuAccessible) "OK (${GpuAvailability.loadedLibraryName})" else "unavailable"}, " +
+          "tensorG4+=$isTensorG4Plus, tensorNpuDispatch=$hasTensorNpuDispatch, " +
           "accelerators=${model.accelerators.map { it.label }}",
         level = LogLevel.DEBUG,
         modelName = model.name,
@@ -219,21 +229,38 @@ object LiteRtEngineFactory {
       )
     }
 
-    val effectiveAccelerator = if (accelerator == Accelerator.GPU.label && !gpuAccessible && canFallbackToCpu) {
-      Log.w(TAG, "GPU requested but OpenCL not accessible — falling back to CPU")
+    val effectiveAccelerator = BackendFallbackPlanner.resolveEffectiveAccelerator(
+      requestedAccelerator = accelerator,
+      modelAccelerators = model.accelerators,
+      gpuAccessible = gpuAccessible,
+      isTensorG4OrNewer = isTensorG4Plus,
+      hasTensorNpuDispatchLib = hasTensorNpuDispatch,
+      isPixelDevice = isPixelDevice(),
+    )
+
+    if (effectiveAccelerator != accelerator) {
+      val reason = if (accelerator == Accelerator.NPU.label || accelerator == Accelerator.TPU.label) {
+        "NPU/TPU unavailable on this device (tensorG4+=$isTensorG4Plus, dispatchLib=$hasTensorNpuDispatch)"
+      } else {
+        "GPU unavailable (OpenCL not accessible)"
+      }
+      Log.w(TAG, "$reason — using $effectiveAccelerator")
       RequestLogStore.addEvent(
-        "GPU unavailable (OpenCL not accessible), using CPU",
+        "$reason, using $effectiveAccelerator",
         level = LogLevel.WARNING,
         modelName = model.name,
         category = EventCategory.MODEL,
       )
-      Accelerator.CPU.label
-    } else {
-      accelerator
     }
 
     val effectiveVisionAccelerator = if (visionAccelerator == Accelerator.GPU.label && !gpuAccessible) {
       Accelerator.CPU.label
+    } else if (
+      (visionAccelerator == Accelerator.NPU.label || visionAccelerator == Accelerator.TPU.label) &&
+      isPixelDevice() &&
+      !(isTensorG4Plus && hasTensorNpuDispatch)
+    ) {
+      if (gpuAccessible) Accelerator.GPU.label else Accelerator.CPU.label
     } else {
       visionAccelerator
     }
@@ -299,6 +326,13 @@ object LiteRtEngineFactory {
     val preferredBackend = backendResolution.preferredBackend
     val visionBackend = backendResolution.visionBackend
     val canFallbackToCpu = backendResolution.canFallbackToCpu
+    val canFallbackToGpu = model.accelerators.contains(Accelerator.GPU)
+    val gpuAccessible = GpuAvailability.isOpenClAccessible
+    val enableFloat16Gpu = DeviceHardwareProfile.currentDeviceSupportsFloat16Gpu(
+      GpuAvailability.loadedLibraryName,
+    )
+    val deviceProfile = DeviceHardwareProfile.detectCurrentProfile(context)
+    ServerMetrics.setDeviceTier(deviceProfile.tier.label)
     val modelPath = model.getPath(context = context)
     val persistentCacheDir = LiteRtCacheManager.resolveAndPrepareCacheDir(context, model)?.absolutePath
       ?: if (modelPath.startsWith("/data/local/tmp")) {
@@ -307,21 +341,44 @@ object LiteRtEngineFactory {
         null
       }
 
-    fun engineConfigFor(backend: Backend, vision: Backend, speculativeDecoding: Boolean) = EngineConfig(
-      modelPath = modelPath,
-      backend = backend,
-      visionBackend = if (supportImage) vision else null,
-      // GPU audio acceleration is opt-in (Settings → Model Behaviour): the
-      // executor may be unsupported on some devices, so CPU stays the default.
-      audioBackend = when {
-        !supportAudio -> null
-        ServerPrefs.isAudioGpuAccelerationEnabled(context) -> Backend.GPU()
-        else -> Backend.CPU()
-      },
-      maxNumTokens = maxTokens,
-      speculativeDecodingConfig = speculativeDecodingConfig(speculativeDecoding),
-      cacheDir = persistentCacheDir,
-    )
+    fun toSdkBackend(kind: BackendKind, cpuThreadCount: Int?): Backend = when (kind) {
+      BackendKind.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+      BackendKind.GPU -> Backend.GPU()
+      BackendKind.CPU -> Backend.CPU(threadCount = cpuThreadCount)
+    }
+
+    fun toBackendKind(backend: Backend): BackendKind = when (backend) {
+      is Backend.NPU,
+      is Backend.GOOGLE_TENSOR -> BackendKind.NPU
+      is Backend.GPU -> BackendKind.GPU
+      else -> BackendKind.CPU
+    }
+
+    fun engineConfigFor(step: BackendPlanStep): EngineConfig {
+      val backend = toSdkBackend(step.backend, step.cpuThreadCount)
+      val vision = toSdkBackend(step.visionBackend, step.cpuThreadCount)
+      val activationDataType = if (step.activationPrecision == ActivationPrecision.FLOAT16) {
+        ActivationDataType.FLOAT16
+      } else {
+        null
+      }
+      return EngineConfig(
+        modelPath = modelPath,
+        backend = backend,
+        visionBackend = if (supportImage) vision else null,
+        // GPU audio acceleration is opt-in (Settings → Model Behaviour): the
+        // executor may be unsupported on some devices, so CPU stays the default.
+        audioBackend = when {
+          !supportAudio -> null
+          ServerPrefs.isAudioGpuAccelerationEnabled(context) -> Backend.GPU()
+          else -> Backend.CPU()
+        },
+        maxNumTokens = maxTokens,
+        activationDataType = activationDataType,
+        speculativeDecodingConfig = speculativeDecodingConfig(step.speculativeDecoding),
+        cacheDir = persistentCacheDir,
+      )
+    }
 
     val supportsSpeculativeDecoding = try {
       ModelInfo.from(modelPath).use { modelInfo ->
@@ -334,91 +391,88 @@ object LiteRtEngineFactory {
 
     val specDecUserEnabled = configOverrides?.configSpeculativeDecodingEnabled()
       ?: model.configValues.configSpeculativeDecodingEnabled()
-      ?: false
+      ?: deviceProfile.defaultSpeculativeDecoding
     val enableSpeculativeDecoding = supportsSpeculativeDecoding &&
       ModelCapability.SPECULATIVE_DECODING in model.capabilities &&
       specDecUserEnabled
 
-    try {
-      model.instance = initEngineWithConversation(
-        engineConfig = engineConfigFor(preferredBackend, visionBackend, enableSpeculativeDecoding),
-        enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
-        topK = topK,
-        topP = topP,
-        temperature = temperature,
-        seed = seed,
-        systemInstruction = systemInstruction,
-        tools = tools,
-        initialMessages = initialMessages,
-      )
-      Log.i(TAG, "Engine initialized successfully on ${preferredBackend::class.simpleName} for '${model.name}'" +
-        " (speculative_decoding=$enableSpeculativeDecoding)")
-      RequestLogStore.addEvent(
-        "Engine initialized on ${preferredBackend::class.simpleName}" +
-          if (enableSpeculativeDecoding) " (MTP enabled)" else "",
-        level = LogLevel.INFO,
-        modelName = model.name,
-        category = EventCategory.MODEL,
-      )
-    } catch (e: Exception) {
-      Log.e(TAG, "Engine init failed for '${model.name}' with ${preferredBackend::class.simpleName}: " +
-        "[${e::class.simpleName}] ${e.message}", e)
-      // Safety-net: retry with CPU fallback if GPU init failed
-      if (preferredBackend is Backend.GPU && canFallbackToCpu) {
-        Log.w(TAG, "GPU initialization failed, retrying with CPU backend")
+    val plan = BackendFallbackPlanner.buildBackendFallbackPlan(
+      preferredBackend = toBackendKind(preferredBackend),
+      visionBackend = toBackendKind(visionBackend),
+      gpuAccessible = gpuAccessible,
+      canFallbackToGpu = canFallbackToGpu,
+      canFallbackToCpu = canFallbackToCpu,
+      enableFloat16Gpu = enableFloat16Gpu,
+      enableSpeculativeDecoding = enableSpeculativeDecoding,
+      cpuThreadCount = null,
+    )
+
+    var lastError: Exception? = null
+    for ((index, step) in plan.withIndex()) {
+      val isFallback = index > 0
+      if (isFallback && step.backend == BackendKind.CPU) {
         ServerMetrics.onCpuFallbackStarted()
+      }
+      val precisionLabel = step.activationPrecision.label
+      try {
+        val instance = initEngineWithConversation(
+          engineConfig = engineConfigFor(step),
+          enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
+          topK = topK,
+          topP = topP,
+          temperature = temperature,
+          seed = seed,
+          systemInstruction = systemInstruction,
+          tools = tools,
+          initialMessages = initialMessages,
+          effectiveBackendLabel = step.backend.label,
+          activationDataTypeLabel = precisionLabel,
+          speculativeDecodingEnabled = step.speculativeDecoding,
+          cpuThreadCount = step.cpuThreadCount,
+        )
+        model.instance = instance
+        val suffix = buildString {
+          if (precisionLabel != ActivationPrecision.DEFAULT.label) append(" $precisionLabel")
+          if (step.speculativeDecoding) append(" MTP")
+          if (step.cpuThreadCount != null) append(" threads=${step.cpuThreadCount}")
+        }
+        Log.i(TAG, "Engine initialized successfully on ${step.backend.label}$suffix for '${model.name}'" +
+          if (isFallback) " (fallback)" else "")
         RequestLogStore.addEvent(
-          "GPU init failed, retrying with CPU: ${e.message?.take(LOG_ERROR_PREVIEW_SHORT_CHARS)}",
-          level = LogLevel.WARNING,
+          "Engine initialized on ${step.backend.label}$suffix" +
+            if (isFallback) " (fallback)" else "",
+          level = LogLevel.INFO,
           modelName = model.name,
           category = EventCategory.MODEL,
         )
-        try {
-          model.instance = initEngineWithConversation(
-            // CPU fallback also forces the vision backend to CPU — a GPU that just failed
-            // for the main backend is unlikely to succeed for vision either.
-            engineConfig = engineConfigFor(Backend.CPU(), Backend.CPU(), false),
-            enableConversationConstrainedDecoding = enableConversationConstrainedDecoding,
-            topK = topK,
-            topP = topP,
-            temperature = temperature,
-            seed = seed,
-            systemInstruction = systemInstruction,
-            tools = tools,
-            initialMessages = initialMessages,
-          )
-          Log.i(TAG, "CPU fallback successful for '${model.name}'")
+        onDone("")
+        return
+      } catch (e: Exception) {
+        lastError = e
+        val nextStep = plan.getOrNull(index + 1)
+        Log.e(TAG, "Engine init failed for '${model.name}' on ${step.backend.label}($precisionLabel): " +
+          "[${e::class.simpleName}] ${e.message}", e)
+        if (nextStep != null) {
+          Log.w(TAG, "Retrying '${model.name}' with ${nextStep.backend.label}(${nextStep.activationPrecision.label})")
           RequestLogStore.addEvent(
-            "Model loaded on CPU (GPU unavailable on this device)",
-            level = LogLevel.INFO,
+            "${step.backend.label}($precisionLabel) init failed, retrying ${nextStep.backend.label}(${nextStep.activationPrecision.label}): " +
+              e.message?.take(LOG_ERROR_PREVIEW_SHORT_CHARS),
+            level = LogLevel.WARNING,
             modelName = model.name,
             category = EventCategory.MODEL,
           )
-          onDone("")
-          return
-        } catch (fallbackEx: Exception) {
-          Log.e(TAG, "CPU fallback also failed for '${model.name}': " +
-            "[${fallbackEx::class.simpleName}] ${fallbackEx.message}", fallbackEx)
+        } else {
           RequestLogStore.addEvent(
-            "CPU fallback failed: [${fallbackEx::class.simpleName}] ${fallbackEx.message?.take(LOG_ERROR_PREVIEW_LONG_CHARS)}",
+            "${step.backend.label}($precisionLabel) init failed: [${e::class.simpleName}] ${e.message?.take(LOG_ERROR_PREVIEW_LONG_CHARS)}",
             level = LogLevel.ERROR,
             modelName = model.name,
             category = EventCategory.MODEL,
           )
         }
-      } else {
-        RequestLogStore.addEvent(
-          "${preferredBackend::class.simpleName} init failed: [${e::class.simpleName}] ${e.message?.take(LOG_ERROR_PREVIEW_LONG_CHARS)}",
-          level = LogLevel.ERROR,
-          modelName = model.name,
-          category = EventCategory.MODEL,
-        )
       }
-
-      onDone(cleanUpLiteRtErrorMessage(e.message ?: context.getString(R.string.error_unknown)))
-      return
     }
-    onDone("")
+
+    onDone(cleanUpLiteRtErrorMessage(lastError?.message ?: context.getString(R.string.error_unknown)))
   }
 
   /**
@@ -441,6 +495,10 @@ object LiteRtEngineFactory {
     systemInstruction: Contents?,
     tools: List<ToolProvider>,
     initialMessages: List<Message>,
+    effectiveBackendLabel: String = "",
+    activationDataTypeLabel: String? = null,
+    speculativeDecodingEnabled: Boolean = false,
+    cpuThreadCount: Int? = null,
   ): LlmModelInstance = nativeFlagScope.run(
     capture = ::captureExperimentalFlags,
     restore = ::restoreExperimentalFlags,
@@ -453,7 +511,8 @@ object LiteRtEngineFactory {
       ExperimentalFlags.enableConversationConstrainedDecoding =
         enableConversationConstrainedDecoding
       // NPU backends reject custom sampler configs, so only non-NPU gets one.
-      val useSampler = engineConfig.backend !is Backend.NPU
+      val useSampler = engineConfig.backend !is Backend.NPU &&
+        engineConfig.backend !is Backend.GOOGLE_TENSOR
       val conversation = initializedEngine.createConversation(
         ConversationConfig(
           // Flag only gates whether per-message ResponseFormat is permitted —
@@ -477,7 +536,14 @@ object LiteRtEngineFactory {
           automaticToolCalling = false,
         ),
       )
-      LlmModelInstance(engine = initializedEngine, conversation = conversation)
+      LlmModelInstance(
+        engine = initializedEngine,
+        conversation = conversation,
+        effectiveBackend = effectiveBackendLabel,
+        activationDataType = activationDataTypeLabel,
+        speculativeDecodingEnabled = speculativeDecodingEnabled,
+        cpuThreadCount = cpuThreadCount,
+      )
     } catch (failure: Throwable) {
       try { engine?.close() } catch (closeEx: Exception) {
         Log.w(TAG, "Engine.close() failed during init cleanup", closeEx)
@@ -502,13 +568,9 @@ object LiteRtEngineFactory {
       model.getFloatConfigValue(key = ConfigKeys.TEMPERATURE, defaultValue = DEFAULT_TEMPERATURE)
     val seed = model.configValues.samplerSeedOrRandom()
 
-    val accelerator =
-      model.getStringConfigValue(
-        key = ConfigKeys.ACCELERATOR,
-        defaultValue = Accelerator.GPU.label,
-      )
     return withConversationConstrainedDecoding(enableConversationConstrainedDecoding) {
-      val isNpuBackend = accelerator == Accelerator.NPU.label || accelerator == Accelerator.TPU.label
+      val isNpuBackend = engine.engineConfig.backend is Backend.NPU ||
+        engine.engineConfig.backend is Backend.GOOGLE_TENSOR
       engine.createConversation(
         ConversationConfig(
           // Flag only gates whether per-message ResponseFormat is permitted —

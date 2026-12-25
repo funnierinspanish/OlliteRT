@@ -45,6 +45,7 @@ import com.ollitert.llm.server.data.storage.ModelDownloadLocks
 import com.ollitert.llm.server.data.storage.deleteModelDirectory
 import com.ollitert.llm.server.proto.ImportedModel
 import com.ollitert.llm.server.runtime.LiteRtCacheManager
+import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -427,6 +428,15 @@ class ModelLifecycle(
         keepAliveUnloadedRef.set(null to null)
         val loadMs = SystemClock.elapsedRealtime() - loadStart
         ServerMetrics.recordModelLoadTime(loadMs)
+        val instance = model.instance as? LlmModelInstance
+        if (instance != null) {
+          if (instance.effectiveBackend.isNotEmpty()) {
+            ServerMetrics.setActiveAccelerator(instance.effectiveBackend)
+          }
+          ServerMetrics.setActiveActivationDataType(instance.activationDataType)
+          ServerMetrics.setActiveCpuThreadCount(instance.cpuThreadCount)
+          ServerMetrics.setSpeculativeDecodingEnabled(instance.speculativeDecodingEnabled)
+        }
         RequestLogStore.addEvent(
           "Model reloaded: ${model.name} (${loadMs}ms, keep_alive wake-up)",
           modelName = model.name,
