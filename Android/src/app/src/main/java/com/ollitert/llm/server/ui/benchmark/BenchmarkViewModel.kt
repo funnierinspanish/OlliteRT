@@ -35,6 +35,7 @@ import com.ollitert.llm.server.proto.BenchmarkResult
 import com.ollitert.llm.server.proto.LlmBenchmarkBasicInfo
 import com.ollitert.llm.server.proto.LlmBenchmarkResult
 import com.ollitert.llm.server.proto.LlmBenchmarkStats
+import com.ollitert.llm.server.runtime.CpuTopology
 import com.ollitert.llm.server.runtime.LiteRtEngineFactory
 import com.ollitert.llm.server.runtime.speculativeDecodingConfig
 import com.ollitert.llm.server.proto.ValueSeries
@@ -175,7 +176,7 @@ constructor(
           "gpu" -> Backend.GPU()
           "npu",
           "tpu" -> Backend.NPU(nativeLibraryDir = appContext.applicationInfo.nativeLibraryDir)
-          else -> Backend.CPU()
+          else -> Backend.CPU(threadCount = CpuTopology.effectiveCpuThreadCount())
         }
       val modelPath = model.getPath(context = appContext)
       for (i in 0 until runCount) {

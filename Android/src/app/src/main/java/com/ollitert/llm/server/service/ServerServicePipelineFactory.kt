@@ -27,7 +27,6 @@ import com.ollitert.llm.server.service.inference.InferenceRunner
 import com.ollitert.llm.server.service.inference.ModelLifecycle
 import kotlinx.serialization.json.Json
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 data class ServerPipeline(
   val executor: ExecutorService,
@@ -53,7 +52,7 @@ object ServerServicePipelineFactory {
     emitDebugStackTrace: (Throwable, String, String?) -> Unit,
     buildSystemInstruction: (String) -> Contents?,
   ): ServerPipeline {
-    val executor = Executors.newSingleThreadExecutor()
+    val executor = InferenceThreadScheduler.createInferenceExecutor(context)
     val runner = InferenceRunner(
       context = context,
       executor = executor,

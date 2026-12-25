@@ -265,8 +265,9 @@ object LiteRtEngineFactory {
       visionAccelerator
     }
 
+    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount()
     val visionBackend = when (effectiveVisionAccelerator) {
-      Accelerator.CPU.label -> Backend.CPU()
+      Accelerator.CPU.label -> Backend.CPU(threadCount = cpuThreadCount)
       Accelerator.GPU.label -> Backend.GPU()
       Accelerator.NPU.label,
       Accelerator.TPU.label -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
@@ -274,11 +275,11 @@ object LiteRtEngineFactory {
     }
 
     val preferredBackend = when (effectiveAccelerator) {
-      Accelerator.CPU.label -> Backend.CPU()
+      Accelerator.CPU.label -> Backend.CPU(threadCount = cpuThreadCount)
       Accelerator.GPU.label -> Backend.GPU()
       Accelerator.NPU.label,
       Accelerator.TPU.label -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
-      else -> Backend.CPU()
+      else -> Backend.CPU(threadCount = cpuThreadCount)
     }
 
     return BackendResolution(
@@ -341,10 +342,12 @@ object LiteRtEngineFactory {
         null
       }
 
-    fun toSdkBackend(kind: BackendKind, cpuThreadCount: Int?): Backend = when (kind) {
+    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount()
+
+    fun toSdkBackend(kind: BackendKind, stepCpuThreadCount: Int?): Backend = when (kind) {
       BackendKind.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
       BackendKind.GPU -> Backend.GPU()
-      BackendKind.CPU -> Backend.CPU(threadCount = cpuThreadCount)
+      BackendKind.CPU -> Backend.CPU(threadCount = stepCpuThreadCount ?: cpuThreadCount)
     }
 
     fun toBackendKind(backend: Backend): BackendKind = when (backend) {
@@ -371,7 +374,7 @@ object LiteRtEngineFactory {
         audioBackend = when {
           !supportAudio -> null
           ServerPrefs.isAudioGpuAccelerationEnabled(context) -> Backend.GPU()
-          else -> Backend.CPU()
+          else -> Backend.CPU(threadCount = cpuThreadCount)
         },
         maxNumTokens = maxTokens,
         activationDataType = activationDataType,
@@ -404,7 +407,7 @@ object LiteRtEngineFactory {
       canFallbackToCpu = canFallbackToCpu,
       enableFloat16Gpu = enableFloat16Gpu,
       enableSpeculativeDecoding = enableSpeculativeDecoding,
-      cpuThreadCount = null,
+      cpuThreadCount = cpuThreadCount,
     )
 
     var lastError: Exception? = null
