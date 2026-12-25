@@ -265,7 +265,9 @@ object LiteRtEngineFactory {
       visionAccelerator
     }
 
-    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount()
+    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount(
+      thermalThrottled = ServerMetrics.thermalThrottled.value,
+    )
     val visionBackend = when (effectiveVisionAccelerator) {
       Accelerator.CPU.label -> Backend.CPU(threadCount = cpuThreadCount)
       Accelerator.GPU.label -> Backend.GPU()
@@ -309,9 +311,19 @@ object LiteRtEngineFactory {
       return
     }
 
+    val deviceProfile = DeviceHardwareProfile.detectCurrentProfile(context)
+    ServerMetrics.setDeviceTier(deviceProfile.tier.label)
     val maxTokens = configOverrides?.let {
       (it[ConfigKeys.MAX_TOKENS.id] as? Number)?.toInt() ?: DEFAULT_MAX_TOKEN
-    } ?: model.getIntConfigValue(key = ConfigKeys.MAX_TOKENS, defaultValue = DEFAULT_MAX_TOKEN)
+    } ?: run {
+      val configured = model.getIntConfigValue(key = ConfigKeys.MAX_TOKENS, defaultValue = DEFAULT_MAX_TOKEN)
+      val tierMax = deviceProfile.maxDefaultContextTokens
+      if (deviceProfile.tier == com.ollitert.llm.server.common.DeviceTier.LOW_RAM && tierMax != null) {
+        configured.coerceAtMost(tierMax)
+      } else {
+        configured
+      }
+    }
     val topK = configOverrides?.let {
       (it[ConfigKeys.TOPK.id] as? Number)?.toInt() ?: DEFAULT_TOPK
     } ?: model.getIntConfigValue(key = ConfigKeys.TOPK, defaultValue = DEFAULT_TOPK)
@@ -332,8 +344,6 @@ object LiteRtEngineFactory {
     val enableFloat16Gpu = DeviceHardwareProfile.currentDeviceSupportsFloat16Gpu(
       GpuAvailability.loadedLibraryName,
     )
-    val deviceProfile = DeviceHardwareProfile.detectCurrentProfile(context)
-    ServerMetrics.setDeviceTier(deviceProfile.tier.label)
     val modelPath = model.getPath(context = context)
     val persistentCacheDir = LiteRtCacheManager.resolveAndPrepareCacheDir(context, model)?.absolutePath
       ?: if (modelPath.startsWith("/data/local/tmp")) {
@@ -342,7 +352,9 @@ object LiteRtEngineFactory {
         null
       }
 
-    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount()
+    val cpuThreadCount = CpuTopology.effectiveCpuThreadCount(
+      thermalThrottled = ServerMetrics.thermalThrottled.value,
+    )
 
     fun toSdkBackend(kind: BackendKind, stepCpuThreadCount: Int?): Backend = when (kind) {
       BackendKind.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)

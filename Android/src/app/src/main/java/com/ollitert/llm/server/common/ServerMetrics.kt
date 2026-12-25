@@ -225,6 +225,30 @@ object ServerMetrics {
   private val _deviceTier = sessionFlow<String?>(null)
   val deviceTier: StateFlow<String?> = _deviceTier.asStateFlow()
 
+  /** Android PowerManager thermal status code (-1 when unknown/unavailable). */
+  private val _thermalStatusCode = sessionFlow(-1)
+  val thermalStatusCode: StateFlow<Int> = _thermalStatusCode.asStateFlow()
+
+  /** Human-readable Android thermal status label. */
+  private val _thermalStatusLabel = sessionFlow("unknown")
+  val thermalStatusLabel: StateFlow<String> = _thermalStatusLabel.asStateFlow()
+
+  /** True when sustained SEVERE (>= 30s) or CRITICAL+ thermal throttling is active. */
+  private val _thermalThrottled = sessionFlow(false)
+  val thermalThrottled: StateFlow<Boolean> = _thermalThrottled.asStateFlow()
+
+  /** Source of token counts/throughput for the most recent request ("native" or "estimated"). */
+  private val _lastTokenCountSource = sessionFlow("estimated")
+  val lastTokenCountSource: StateFlow<String> = _lastTokenCountSource.asStateFlow()
+
+  /** Most recent request prompt token count (native when available, else estimated). */
+  private val _lastPromptTokens = sessionFlow(0)
+  val lastPromptTokens: StateFlow<Int> = _lastPromptTokens.asStateFlow()
+
+  /** Most recent request completion token count (native when available, else estimated). */
+  private val _lastCompletionTokens = sessionFlow(0)
+  val lastCompletionTokens: StateFlow<Int> = _lastCompletionTokens.asStateFlow()
+
   // Mirrors model.isThinkingEnabled for UI observation. Updated in ServerService
   // after model load and after config changes (updateConfigValues).
   private val _thinkingEnabled = sessionFlow(false)
@@ -432,6 +456,12 @@ object ServerMetrics {
     _deviceTier.value = tier
   }
 
+  fun setThermalStatus(statusCode: Int, statusLabel: String, throttled: Boolean) {
+    _thermalStatusCode.value = statusCode
+    _thermalStatusLabel.value = statusLabel
+    _thermalThrottled.value = throttled
+  }
+
   fun onCpuFallbackStarted() {
     _modelLoadPhase.value = ModelLoadPhase.RETRYING_CPU
   }
@@ -491,23 +521,39 @@ object ServerMetrics {
     ttfbMs: Long,
     generationMs: Long,
     maxContextTokens: Long = 0,
+    nativePrefillSpeed: Double? = null,
+    nativeDecodeSpeed: Double? = null,
+    tokenCountSource: String = "estimated",
   ) {
     // Accumulate cumulative timing for Prometheus counters
     if (ttfbMs > 0) _totalPrefillMs.addAndGet(ttfbMs)
     if (generationMs > 0) _totalDecodeMs.addAndGet(generationMs)
 
-    // Decode speed: output tokens / generation time (excludes prefill)
-    if (outputTokens > 0 && generationMs > 0) {
-      val decodeSpeed = outputTokens.toDouble() / (generationMs.toDouble() / 1000.0)
-      _lastDecodeSpeed.value = decodeSpeed
+    _lastTokenCountSource.value = tokenCountSource
+    _lastPromptTokens.value = inputTokens.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    _lastCompletionTokens.value = outputTokens.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+    // Decode speed: prefer native Conversation.getBenchmarkInfo() throughput when valid
+    val resolvedDecodeSpeed = when {
+      nativeDecodeSpeed != null && nativeDecodeSpeed.isFinite() && nativeDecodeSpeed > 0.0 -> nativeDecodeSpeed
+      outputTokens > 0 && generationMs > 0 -> outputTokens.toDouble() / (generationMs.toDouble() / 1000.0)
+      else -> null
+    }
+    if (resolvedDecodeSpeed != null) {
+      _lastDecodeSpeed.value = resolvedDecodeSpeed
       synchronized(this) {
-        if (decodeSpeed > _peakDecodeSpeed.value) _peakDecodeSpeed.value = decodeSpeed
+        if (resolvedDecodeSpeed > _peakDecodeSpeed.value) _peakDecodeSpeed.value = resolvedDecodeSpeed
       }
     }
 
-    // Prefill speed: input tokens / TTFB (TTFB ≈ prefill time at HTTP layer)
-    if (inputTokens > 0 && ttfbMs > 0) {
-      _lastPrefillSpeed.value = inputTokens.toDouble() / (ttfbMs.toDouble() / 1000.0)
+    // Prefill speed: prefer native throughput when valid, else inputTokens / TTFB
+    val resolvedPrefillSpeed = when {
+      nativePrefillSpeed != null && nativePrefillSpeed.isFinite() && nativePrefillSpeed > 0.0 -> nativePrefillSpeed
+      inputTokens > 0 && ttfbMs > 0 -> inputTokens.toDouble() / (ttfbMs.toDouble() / 1000.0)
+      else -> null
+    }
+    if (resolvedPrefillSpeed != null) {
+      _lastPrefillSpeed.value = resolvedPrefillSpeed
     }
 
     // Inter-Token Latency: average ms between consecutive output tokens

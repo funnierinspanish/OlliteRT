@@ -257,6 +257,29 @@ object ServerLlmModelHelper {
     }
   }
 
+  /**
+   * Reads native prefill/decode token counts and throughput from LiteRT-LM's
+   * `Conversation.getBenchmarkInfo()` while the conversation is still alive.
+   */
+  @OptIn(ExperimentalApi::class)
+  fun readBenchmarkSnapshot(model: Model): NativeBenchmarkSnapshot? {
+    val conversation = (model.instance as? LlmModelInstance)?.conversation ?: return null
+    return try {
+      if (!conversation.isAlive) return null
+      val info = conversation.getBenchmarkInfo()
+      createNativeBenchmarkSnapshot(
+        prefillTokenCount = info.lastPrefillTokenCount,
+        decodeTokenCount = info.lastDecodeTokenCount,
+        prefillTokensPerSecond = info.lastPrefillTokensPerSecond,
+        decodeTokensPerSecond = info.lastDecodeTokensPerSecond,
+        timeToFirstTokenInSecond = info.timeToFirstTokenInSecond,
+      )
+    } catch (e: Exception) {
+      Log.d(TAG, "readBenchmarkSnapshot unavailable: ${e.message}")
+      null
+    }
+  }
+
   fun runInference(
     context: Context,
     model: Model,

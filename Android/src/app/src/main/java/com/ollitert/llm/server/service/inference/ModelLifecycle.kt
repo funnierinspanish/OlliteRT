@@ -17,6 +17,7 @@
 
 package com.ollitert.llm.server.service.inference
 
+import com.ollitert.llm.server.common.DeviceHardwareProfile
 import com.ollitert.llm.server.common.ServerMetrics
 import com.ollitert.llm.server.service.*
 import com.ollitert.llm.server.service.http.*
@@ -30,9 +31,12 @@ import com.google.ai.edge.litertlm.Contents
 import com.ollitert.llm.server.R
 import com.ollitert.llm.server.data.model.EventCategory
 import com.ollitert.llm.server.data.model.IMPORTS_DIR
+import com.ollitert.llm.server.data.prefs.ConfigKeys
 import com.ollitert.llm.server.data.prefs.LOG_ERROR_PREVIEW_SHORT_CHARS
+import com.ollitert.llm.server.data.prefs.NumberSliderConfig
 import com.ollitert.llm.server.data.model.LogLevel
 import com.ollitert.llm.server.data.model.Model
+import com.ollitert.llm.server.data.model.ModelCapability
 import com.ollitert.llm.server.data.allowlist.ModelCatalogMerger
 import com.ollitert.llm.server.data.allowlist.ModelFactory
 import com.ollitert.llm.server.data.repository.ImportedModelRecoveryException
@@ -45,6 +49,7 @@ import com.ollitert.llm.server.data.storage.ModelDownloadLocks
 import com.ollitert.llm.server.data.storage.deleteModelDirectory
 import com.ollitert.llm.server.proto.ImportedModel
 import com.ollitert.llm.server.runtime.LiteRtCacheManager
+import com.ollitert.llm.server.runtime.LiteRtEngineFactory
 import com.ollitert.llm.server.runtime.LlmModelInstance
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import kotlinx.coroutines.CoroutineScope
@@ -352,10 +357,88 @@ class ModelLifecycle(
    * Deliberately distinct from [InferenceModelPreparer.reinitIfNeeded], which
    * serves request-scoped vision/audio upgrades with config overrides.
    */
+  /**
+   * Trims idle conversation KV-cache buffers under `TRIM_MEMORY_RUNNING_LOW` while
+   * keeping the native engine warm. Lock ordering strictly follows `keepAliveLock -> inferenceLock`.
+   */
+  internal fun evictIdleConversationKvCache(
+    inferenceLock: Any,
+    resetIdleConversation: (Model) -> Boolean = { model ->
+      val instance = model.instance as? LlmModelInstance
+      if (instance == null) {
+        false
+      } else {
+        try {
+          instance.conversation.close()
+        } catch (e: Exception) {
+          Log.w(TAG, "Idle KV trim: old conversation close failed: ${e.message}")
+        }
+        try {
+          instance.conversation = LiteRtEngineFactory.createIdleConversation(instance.engine)
+          true
+        } catch (e: Exception) {
+          Log.w(TAG, "Idle KV trim: failed to recreate idle conversation: ${e.message}")
+          false
+        }
+      }
+    },
+  ): Boolean {
+    val model = synchronized(keepAliveLock) {
+      if (isDestroyed || activeRequestAdmissions > 0 || ServerMetrics.isInferring.value) return false
+      defaultModel ?: return false
+    }
+    return synchronized(inferenceLock) {
+      ServerLlmModelHelper.invalidateCachedTurns(model.name)
+      val reset = resetIdleConversation(model)
+      if (reset) {
+        RequestLogStore.addEvent(
+          "Released idle conversation KV buffers due to low memory",
+          modelName = model.name,
+          category = EventCategory.MODEL,
+          level = LogLevel.WARNING,
+        )
+      }
+      reset
+    }
+  }
+
+  /**
+   * Cleanly unloads an idle model under `TRIM_MEMORY_RUNNING_CRITICAL` before LMKD
+   * terminates the process. The next request auto-reloads via [reloadModelFromIdle].
+   */
+  internal fun evictIdleModelForMemoryPressure(
+    cleanupModel: (Model) -> Unit = ServerLlmModelHelper::safeCleanup,
+  ): Boolean {
+    val (model, cleanupFinished) = synchronized(keepAliveLock) {
+      if (isDestroyed || activeRequestAdmissions > 0 || ServerMetrics.isInferring.value) return false
+      val candidate = defaultModel ?: return false
+      keepAliveUnloadedRef.set(candidate.name to candidate.prefsKey)
+      defaultModel = null
+      modelCache.remove(candidate.name, candidate)
+      ServerMetrics.onModelIdleUnloaded()
+      val latch = CountDownLatch(1)
+      idleCleanupFinished = latch
+      candidate to latch
+    }
+    try {
+      cleanupModel(model)
+    } finally {
+      cleanupFinished.countDown()
+    }
+    RequestLogStore.addEvent(
+      "Unloaded idle model due to critical memory pressure: ${model.name}",
+      modelName = model.name,
+      category = EventCategory.MODEL,
+      level = LogLevel.WARNING,
+    )
+    return true
+  }
+
   fun initializeEngine(model: Model): String {
+    val profile = DeviceHardwareProfile.detectCurrentProfile(context)
     val eagerVision = ServerPrefs.isEagerVisionInit(context)
-    val supportImage = model.llmSupportImage && eagerVision
-    val supportAudio = model.llmSupportAudio
+    val supportImage = model.llmSupportImage && eagerVision && profile.visionAudioEnabledByDefault
+    val supportAudio = model.llmSupportAudio && profile.visionAudioEnabledByDefault
     var initErr = ""
     ServerLlmModelHelper.initialize(
       context = context,
@@ -506,7 +589,40 @@ class ModelLifecycle(
 
     // Restore persisted inference config so settings survive app/service restarts
     ModelFactory.restoreInferenceConfig(context, model)
+    applyDeviceTierDefaultsIfUnset(model)
     return model
+  }
+
+  /**
+   * Applies RAM-tier defaults (context size and MTP toggle) only for keys the user has
+   * not explicitly persisted in [ServerPrefs].
+   */
+  private fun applyDeviceTierDefaultsIfUnset(model: Model) {
+    val profile = DeviceHardwareProfile.detectCurrentProfile(context)
+    ServerMetrics.setDeviceTier(profile.tier.label)
+    val saved = try {
+      ServerPrefs.getInferenceConfig(context, model.prefsKey)
+    } catch (_: Exception) {
+      null
+    }
+    val updated = model.configValues.toMutableMap()
+    if (saved?.containsKey(ConfigKeys.MAX_TOKENS.id) != true) {
+      val currentMax = model.getIntConfigValue(ConfigKeys.MAX_TOKENS, defaultValue = model.llmMaxToken)
+      val modelMaxContext = (model.configs.find { it.key.id == ConfigKeys.MAX_TOKENS.id } as? NumberSliderConfig)
+        ?.sliderMax?.toInt()
+        ?: model.llmMaxToken.takeIf { it > 0 }
+      val resolvedMax = DeviceHardwareProfile.resolveDefaultMaxTokens(currentMax, modelMaxContext, profile)
+      if (resolvedMax != currentMax && resolvedMax > 0) {
+        updated[ConfigKeys.MAX_TOKENS.id] = resolvedMax
+      }
+    }
+    if (
+      ModelCapability.SPECULATIVE_DECODING in model.capabilities &&
+      saved?.containsKey(ConfigKeys.ENABLE_SPECULATIVE_DECODING.id) != true
+    ) {
+      updated[ConfigKeys.ENABLE_SPECULATIVE_DECODING.id] = profile.defaultSpeculativeDecoding
+    }
+    model.configValues = updated.toMap()
   }
 
   /**
@@ -540,6 +656,7 @@ class ModelLifecycle(
       resolveOnDiskVersion(candidate, externalDir)
       if (resolvesToDisk(candidate)) {
         ModelFactory.restoreInferenceConfig(context, candidate)
+        applyDeviceTierDefaultsIfUnset(candidate)
         return candidate
       }
     }
@@ -556,6 +673,7 @@ class ModelLifecycle(
       }
       if (resolvesToDisk(candidate)) {
         ModelFactory.restoreInferenceConfig(context, candidate)
+        applyDeviceTierDefaultsIfUnset(candidate)
         return candidate
       }
     }

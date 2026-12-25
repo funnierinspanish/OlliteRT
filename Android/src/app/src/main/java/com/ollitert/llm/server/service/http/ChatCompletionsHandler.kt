@@ -19,6 +19,7 @@ package com.ollitert.llm.server.service.http
 import android.content.Context
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
+import com.ollitert.llm.server.common.ServerMetrics
 import com.ollitert.llm.server.data.model.*
 import com.ollitert.llm.server.data.allowlist.*
 import com.ollitert.llm.server.data.storage.*
@@ -359,7 +360,12 @@ internal class ChatCompletionsHandler(
       val (text, stopSequenceTriggered, matchedStopSequence) = InferenceRunner.applyStopSequences(rawText, stopSeqs)
       val completionStopSequence = matchedStopSequence.takeIf { stopSequenceTriggered }
 
-      val promptTokens = estimateTokens(prompt)
+      val useNativeCounts = ServerMetrics.lastTokenCountSource.value == "native"
+      val promptTokens = if (useNativeCounts && ServerMetrics.lastPromptTokens.value > 0) {
+        ServerMetrics.lastPromptTokens.value
+      } else {
+        estimateTokens(prompt)
+      }
 
       // Check if the model output contains tool call(s) — supports parallel calls
       if (hasTools) {
@@ -372,9 +378,22 @@ internal class ChatCompletionsHandler(
           if (logId != null) RequestLogStore.update(logId) { it.copy(hasToolCalls = true) }
           val source = if (useSchemaInjection && schemaInjectionToolCalls.isNotEmpty()) "schema_injection" else "text_parse"
           logEvent("request_tool_calls id=$requestId endpoint=$endpoint tools=${toolCalls.joinToString(",") { it.function.name }} count=${toolCalls.size} source=$source")
-          val completionTokens = estimateTokens(toolCalls.joinToString("") { it.function.arguments })
+          val completionTokens = if (useNativeCounts && ServerMetrics.lastCompletionTokens.value > 0) {
+            ServerMetrics.lastCompletionTokens.value
+          } else {
+            estimateTokens(toolCalls.joinToString("") { it.function.arguments })
+          }
           val timings = PayloadBuilders.buildTimings(promptTokens, completionTokens)
-          val responseJson = json.encodeToString(PayloadBuilders.chatResponseWithToolCalls(model.name, toolCalls, promptLen = prompt.length, timings = timings))
+          val responseJson = json.encodeToString(
+            PayloadBuilders.chatResponseWithToolCalls(
+              model.name,
+              toolCalls,
+              promptLen = prompt.length,
+              timings = timings,
+              promptTokensOverride = if (useNativeCounts && ServerMetrics.lastPromptTokens.value > 0) promptTokens else null,
+              completionTokensOverride = if (useNativeCounts && ServerMetrics.lastCompletionTokens.value > 0) completionTokens else null,
+            )
+          )
           captureResponse(responseJson)
           cachePublication.finish(
             isConversationReusable = !stopSequenceTriggered,
@@ -388,7 +407,11 @@ internal class ChatCompletionsHandler(
         }
       }
 
-      val completionTokens = estimateTokens(text)
+      val completionTokens = if (useNativeCounts && ServerMetrics.lastCompletionTokens.value > 0) {
+        ServerMetrics.lastCompletionTokens.value
+      } else {
+        estimateTokens(text)
+      }
       val effectiveMax = (sampler ?: model.configValues).maxTokensInt()
       val finishReason = FinishReason.infer(completionTokens, effectiveMax)
       val timings = PayloadBuilders.buildTimings(promptTokens, completionTokens)
@@ -399,6 +422,8 @@ internal class ChatCompletionsHandler(
           promptLen = prompt.length,
           finishReason = finishReason,
           timings = timings,
+          promptTokensOverride = if (useNativeCounts && ServerMetrics.lastPromptTokens.value > 0) promptTokens else null,
+          completionTokensOverride = if (useNativeCounts && ServerMetrics.lastCompletionTokens.value > 0) completionTokens else null,
         )
       )
       captureResponse(responseJson)

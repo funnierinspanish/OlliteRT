@@ -24,6 +24,7 @@ import com.ollitert.llm.server.data.model.isThinkingEnabled
 import com.ollitert.llm.server.data.model.llmSupportThinking
 import com.ollitert.llm.server.data.prefs.thinkingBudgetTokens
 import com.ollitert.llm.server.data.repository.RequestLogStore
+import com.ollitert.llm.server.runtime.NativeBenchmarkSnapshot
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import java.util.concurrent.atomic.AtomicReference
 
@@ -91,6 +92,9 @@ internal class ConversationDispatchSession(
   /** Native tool calls captured during inference when schema injection is active. */
   val capturedNativeToolCalls = AtomicReference<List<com.google.ai.edge.litertlm.ToolCall>?>(null)
 
+  /** Native benchmark snapshot captured on `done` while the conversation is still alive. */
+  val lastBenchmarkSnapshot = AtomicReference<NativeBenchmarkSnapshot?>(null)
+
   private var originalConfig: Map<String, Any>? = null
   var preparedIncrementalUserText: String? = incrementalUserText
     private set
@@ -154,7 +158,12 @@ internal class ConversationDispatchSession(
       context = context,
       model = model,
       input = input,
-      resultListener = { partial, done, thought -> onPartial(partial, done, thought) },
+      resultListener = { partial, done, thought ->
+        if (done) {
+          lastBenchmarkSnapshot.set(ServerLlmModelHelper.readBenchmarkSnapshot(model))
+        }
+        onPartial(partial, done, thought)
+      },
       cleanUpListener = {},
       onError = onError,
       images = images,

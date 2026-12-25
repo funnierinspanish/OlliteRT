@@ -123,6 +123,9 @@ class ServerService : Service() {
   // Wake lock and WiFi lock helper for continuous 24/7 background serving.
   private lateinit var wakeLockHelper: ServerWakeLockHelper
 
+  // Thermal status monitor (API 29+) for telemetry and throttling step-down.
+  private var thermalMonitor: ThermalMonitor? = null
+
 
   // Model loader helper — encapsulates background model loading, warmup, and failure recovery.
   private lateinit var modelLoader: ServerModelLoader
@@ -178,6 +181,12 @@ class ServerService : Service() {
         emitDebugStackTrace = { t, src, name -> emitDebugStackTrace(t, src, name) },
       )
       wakeLockHelper = ServerWakeLockHelper(this)
+      thermalMonitor = try {
+        ThermalMonitor(this).also { it.start() }
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to initialize ThermalMonitor: ${e.message}")
+        null
+      }
       NotificationHelper.createChannel(this)
       notificationManager.checkCorruptedDataStores()
     } catch (e: Exception) {
@@ -493,11 +502,6 @@ class ServerService : Service() {
   @Suppress("DEPRECATION") // onTrimMemory deprecated in API 34, but onTrimMemory is still called by the framework
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    // TRIM_MEMORY_RUNNING_CRITICAL = 15: the system is critically low on memory and the process
-    // is running. This fires just before the OOM killer would kill the process. Log it so users
-    // can see "System memory pressure" in the Logs tab before a crash, rather than the app dying
-    // silently. The GC hint doesn't free the model's native memory (which is the bulk of our
-    // footprint) but helps release JVM wrapper objects sooner.
     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
       RequestLogStore.addEvent(
         "System memory pressure (critical)",
@@ -505,9 +509,22 @@ class ServerService : Service() {
         category = EventCategory.SERVER,
         level = LogLevel.WARNING,
       )
-      System.gc()
-      // Shed 50% of in-memory log entries to free JVM heap before OOM killer strikes.
+      // Shed 50% of in-memory log entries and cleanly unload an idle model before LMKD strikes.
       RequestLogStore.trimToPercentage(50)
+      if (::modelLifecycle.isInitialized) {
+        serviceScope.launch { modelLifecycle.evictIdleModelForMemoryPressure() }
+      }
+      System.gc()
+    } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      RequestLogStore.addEvent(
+        "System memory pressure (low) — trimming idle conversation KV buffers",
+        modelName = defaultModel?.name,
+        category = EventCategory.SERVER,
+        level = LogLevel.WARNING,
+      )
+      if (::modelLifecycle.isInitialized) {
+        serviceScope.launch { modelLifecycle.evictIdleConversationKvCache(inferenceLock) }
+      }
     }
   }
 
@@ -557,6 +574,8 @@ class ServerService : Service() {
       RequestLogStore.clear()
     }
     // Release wake lock if still held (e.g. service killed mid-inference)
+    thermalMonitor?.stop()
+    thermalMonitor = null
     if (::wakeLockHelper.isInitialized) {
       wakeLockHelper.release()
     }

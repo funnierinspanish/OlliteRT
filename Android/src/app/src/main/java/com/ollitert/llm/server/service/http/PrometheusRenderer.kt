@@ -185,6 +185,26 @@ object PrometheusRenderer {
       "Whether the model is unloaded due to keep_alive idle timeout (0 or 1). Next request triggers auto-reload.",
       if (m.isIdleUnloaded.value) 1L else 0L,
     )
+    gauge(
+      "ollitert_thermal_status",
+      "Android PowerManager thermal status code (-1 when unknown, 0=none, 3=severe, 4=critical).",
+      m.thermalStatusCode.value,
+    )
+    gauge(
+      "ollitert_thermal_throttled",
+      "Whether sustained severe or critical thermal throttling step-down is active (0 or 1).",
+      if (m.thermalThrottled.value) 1L else 0L,
+    )
+    gauge(
+      "ollitert_cpu_thread_count",
+      "Pinned CPU thread count for LiteRT CPU backend or fallback (0 when unset).",
+      m.activeCpuThreadCount.value ?: 0,
+    )
+    gauge(
+      "ollitert_native_token_accounting",
+      "Whether the last request used native Conversation.getBenchmarkInfo() token counts (1=native, 0=estimated).",
+      if (m.lastTokenCountSource.value == "native") 1L else 0L,
+    )
 
     // ── Memory gauges (populated by UI-side polling every 3s) ───────────
 

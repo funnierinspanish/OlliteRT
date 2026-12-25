@@ -164,6 +164,7 @@ internal class InferenceStreamingCoordinator(
       )
 
       val capturedNativeToolCalls = session.capturedNativeToolCalls
+      val nativeBenchmarkRef = session.lastBenchmarkSnapshot
 
       if (!format.bufferAllTokens && format.emitsHeaderEarly && !writer.isCancelled) {
         try {
@@ -253,7 +254,7 @@ internal class InferenceStreamingCoordinator(
             when (event) {
               is StreamEvent.Token -> {
                 try {
-                  state.handleToken(event, format, writer, prompt, configSnapshot, prefs, streamPreview, channel, capturedNativeToolCalls)
+                  state.handleToken(event, format, writer, prompt, configSnapshot, prefs, streamPreview, channel, capturedNativeToolCalls, nativeBenchmarkRef)
                 } catch (e: Exception) {
                   if (logId != null) RequestLogStore.unregisterCancellation(logId)
                   state.markCompleted()

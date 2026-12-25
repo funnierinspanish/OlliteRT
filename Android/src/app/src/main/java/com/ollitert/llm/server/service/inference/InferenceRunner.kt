@@ -279,18 +279,35 @@ class InferenceRunner internal constructor(
       null to result.error
     } else {
       val outputLen = result.output?.length ?: 0
-      // Rough token estimate: ~4 chars per token
-      val inputTokens = estimateTokensLong(prompt)
-      val outputTokens = estimateTokensLongByLength(outputLen)
+      val estimatedInputTokens = estimateTokensLong(prompt)
+      val estimatedOutputTokens = estimateTokensLongByLength(outputLen)
+      val nativeBench = session.lastBenchmarkSnapshot.get()
+      val inputTokens = nativeBench?.prefillTokenCount?.takeIf { it > 0 }?.toLong() ?: estimatedInputTokens
+      val outputTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 }?.toLong() ?: estimatedOutputTokens
+      val tokenCountSource = if (nativeBench != null) "native" else "estimated"
+      val resolvedTtfbMs = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L } ?: result.ttfbMs
+      if (nativeBench != null && nativeBench.prefillTokenCount > 0) {
+        val delta = inputTokens - estimatedInputTokens
+        if (delta != 0L) ServerMetrics.addTokensIn(delta)
+      }
       val maxCtx = model.configValues.maxTokensLong() ?: 0L
       ServerMetrics.addTokens(outputTokens)
       ServerMetrics.recordLatency(result.totalMs)
-      ServerMetrics.recordTtfb(result.ttfbMs)
-      if (result.ttfbMs > 0) {
-        ServerMetrics.recordInferenceMetrics(inputTokens, outputTokens, result.ttfbMs, result.totalMs - result.ttfbMs, maxCtx)
+      ServerMetrics.recordTtfb(resolvedTtfbMs)
+      if (resolvedTtfbMs > 0 || nativeBench != null) {
+        ServerMetrics.recordInferenceMetrics(
+          inputTokens = inputTokens,
+          outputTokens = outputTokens,
+          ttfbMs = resolvedTtfbMs,
+          generationMs = (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L),
+          maxContextTokens = maxCtx,
+          nativePrefillSpeed = nativeBench?.prefillTokensPerSecond,
+          nativeDecodeSpeed = nativeBench?.decodeTokensPerSecond,
+          tokenCountSource = tokenCountSource,
+        )
       }
-      emitDebugInferenceLog(inputTokens, outputTokens, result.ttfbMs, result.totalMs - result.ttfbMs, result.totalMs, model.name, prefs)
-      logEvent("request_done id=$requestId endpoint=$endpoint totalMs=${result.totalMs} ttfbMs=${result.ttfbMs} outputChars=$outputLen")
+      emitDebugInferenceLog(inputTokens, outputTokens, resolvedTtfbMs, (result.totalMs - resolvedTtfbMs).coerceAtLeast(0L), result.totalMs, model.name, prefs)
+      logEvent("request_done id=$requestId endpoint=$endpoint totalMs=${result.totalMs} ttfbMs=$resolvedTtfbMs outputChars=$outputLen tokensIn=$inputTokens tokensOut=$outputTokens tokenSource=$tokenCountSource")
       // Prepend thinking content wrapped in <think> tags if present
       val output = if (!result.thinking.isNullOrEmpty()) {
         "<think>${result.thinking}</think>${result.output.orEmpty()}"

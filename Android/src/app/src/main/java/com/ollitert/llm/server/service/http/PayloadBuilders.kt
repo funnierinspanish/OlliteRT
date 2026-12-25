@@ -191,6 +191,12 @@ object PayloadBuilders {
         put("thinking_enabled", JsonPrimitive(ServerMetrics.thinkingEnabled.value))
         put("speculative_decoding_enabled", JsonPrimitive(ServerMetrics.speculativeDecodingEnabled.value))
         put("accelerator", JsonPrimitive(ServerMetrics.activeAccelerator.value ?: "unknown"))
+        ServerMetrics.activeActivationDataType.value?.let { put("activation_data_type", JsonPrimitive(it)) }
+        ServerMetrics.activeCpuThreadCount.value?.let { put("cpu_thread_count", JsonPrimitive(it)) }
+        ServerMetrics.deviceTier.value?.let { put("device_tier", JsonPrimitive(it)) }
+        put("thermal_status", JsonPrimitive(ServerMetrics.thermalStatusLabel.value))
+        put("thermal_throttled", JsonPrimitive(ServerMetrics.thermalThrottled.value))
+        put("token_count_source", JsonPrimitive(ServerMetrics.lastTokenCountSource.value))
         put("is_idle_unloaded", JsonPrimitive(ServerMetrics.isIdleUnloaded.value))
         val metricsMap = buildMap {
           put("requests_total", JsonPrimitive(ServerMetrics.requestCount.value))
@@ -212,6 +218,8 @@ object PayloadBuilders {
           put("context_utilization_percent", JsonPrimitive(ServerMetrics.lastContextUtilization.value))
           put("model_load_time_seconds", JsonPrimitive(ServerMetrics.modelLoadTimeMs.value / 1000.0))
           put("is_inferring", JsonPrimitive(ServerMetrics.isInferring.value))
+          put("thermal_status_code", JsonPrimitive(ServerMetrics.thermalStatusCode.value))
+          put("thermal_throttled", JsonPrimitive(ServerMetrics.thermalThrottled.value))
         }
         put("metrics", JsonObject(metricsMap))
       }
@@ -373,9 +381,17 @@ object PayloadBuilders {
     usage = Usage(0, 0),
   )
 
-  fun chatResponseWithText(modelName: String, text: String, promptLen: Int = 0, finishReason: String = FinishReason.STOP, timings: InferenceTimings? = null): ChatResponse {
-    val promptTokens = estimateTokensByLength(promptLen)
-    val completionTokens = estimateTokens(text)
+  fun chatResponseWithText(
+    modelName: String,
+    text: String,
+    promptLen: Int = 0,
+    finishReason: String = FinishReason.STOP,
+    timings: InferenceTimings? = null,
+    promptTokensOverride: Int? = null,
+    completionTokensOverride: Int? = null,
+  ): ChatResponse {
+    val promptTokens = promptTokensOverride ?: estimateTokensByLength(promptLen)
+    val completionTokens = completionTokensOverride ?: estimateTokens(text)
     return ChatResponse(
       id = BridgeUtils.generateChatCompletionId(), created = BridgeUtils.epochSeconds(), model = modelName,
       choices = listOf(ChatChoice(0, ChatMessage("assistant", ChatContent(text)), finish_reason = finishReason)),
@@ -384,9 +400,16 @@ object PayloadBuilders {
     )
   }
 
-  fun chatResponseWithToolCalls(modelName: String, toolCalls: List<ToolCall>, promptLen: Int = 0, timings: InferenceTimings? = null): ChatResponse {
-    val promptTokens = estimateTokensByLength(promptLen)
-    val completionTokens = estimateTokens(toolCalls.joinToString("") { it.function.arguments })
+  fun chatResponseWithToolCalls(
+    modelName: String,
+    toolCalls: List<ToolCall>,
+    promptLen: Int = 0,
+    timings: InferenceTimings? = null,
+    promptTokensOverride: Int? = null,
+    completionTokensOverride: Int? = null,
+  ): ChatResponse {
+    val promptTokens = promptTokensOverride ?: estimateTokensByLength(promptLen)
+    val completionTokens = completionTokensOverride ?: estimateTokens(toolCalls.joinToString("") { it.function.arguments })
     return ChatResponse(
       id = BridgeUtils.generateChatCompletionId(), created = BridgeUtils.epochSeconds(), model = modelName,
       choices = listOf(ChatChoice(0, ChatMessage("assistant", ChatContent(""), tool_calls = toolCalls), finish_reason = FinishReason.TOOL_CALLS)),

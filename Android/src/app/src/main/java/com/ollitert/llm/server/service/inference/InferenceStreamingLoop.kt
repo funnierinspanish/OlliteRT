@@ -30,6 +30,7 @@ import com.ollitert.llm.server.data.prefs.RequestPrefsSnapshot
 import com.ollitert.llm.server.data.prefs.maxTokensInt
 import com.ollitert.llm.server.data.prefs.maxTokensLong
 import com.ollitert.llm.server.common.ErrorSuggestions
+import com.ollitert.llm.server.runtime.NativeBenchmarkSnapshot
 import com.ollitert.llm.server.service.formats.StreamingFormat
 import com.ollitert.llm.server.service.http.ResponseRenderer
 import com.ollitert.llm.server.service.http.SseWriter
@@ -239,6 +240,7 @@ internal class StreamState(
     streamPreview: Boolean,
     channel: Channel<StreamEvent>,
     capturedNativeToolCalls: AtomicReference<List<com.google.ai.edge.litertlm.ToolCall>?>,
+    nativeBenchmarkRef: AtomicReference<NativeBenchmarkSnapshot?>? = null,
   ) {
     if (firstTokenMs == 0L && (event.partial.isNotEmpty() || !event.thought.isNullOrEmpty())) {
       firstTokenMs = SystemClock.elapsedRealtime()
@@ -258,16 +260,35 @@ internal class StreamState(
     // ── Completion path ──
     if (logId != null) RequestLogStore.unregisterCancellation(logId)
     val outputLen = fullText.length
-    val inputTokens = format.estimateInputTokens(prompt)
-    val outputTokens = estimateTokensLongByLength(outputLen)
+    val estimatedInputTokens = format.estimateInputTokens(prompt)
+    val estimatedOutputTokens = estimateTokensLongByLength(outputLen)
+    val nativeBench = nativeBenchmarkRef?.get()
+    val inputTokens = nativeBench?.prefillTokenCount?.takeIf { it > 0 }?.toLong() ?: estimatedInputTokens
+    val outputTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 }?.toLong() ?: estimatedOutputTokens
+    val tokenCountSource = if (nativeBench != null) "native" else "estimated"
+    if (nativeBench != null && nativeBench.prefillTokenCount > 0) {
+      val delta = inputTokens - estimatedInputTokens
+      if (delta != 0L) ServerMetrics.addTokensIn(delta)
+    }
     val totalLatencyMs = elapsedMs()
-    val ttfbMs = if (firstTokenMs > 0) firstTokenMs - streamStartMs else 0L
+    val ttfbMs = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L }
+      ?: if (firstTokenMs > 0) firstTokenMs - streamStartMs else 0L
+    val generationMs = (totalLatencyMs - ttfbMs).coerceAtLeast(0L)
     val maxCtx = model.configValues.maxTokensLong() ?: 0L
     ServerMetrics.addTokens(outputTokens)
     ServerMetrics.recordLatency(totalLatencyMs)
     ServerMetrics.recordTtfb(ttfbMs)
-    if (firstTokenMs > 0) {
-      ServerMetrics.recordInferenceMetrics(inputTokens, outputTokens, ttfbMs, totalLatencyMs - ttfbMs, maxCtx)
+    if (firstTokenMs > 0 || nativeBench != null) {
+      ServerMetrics.recordInferenceMetrics(
+        inputTokens = inputTokens,
+        outputTokens = outputTokens,
+        ttfbMs = ttfbMs,
+        generationMs = generationMs,
+        maxContextTokens = maxCtx,
+        nativePrefillSpeed = nativeBench?.prefillTokensPerSecond,
+        nativeDecodeSpeed = nativeBench?.decodeTokensPerSecond,
+        tokenCountSource = tokenCountSource,
+      )
     }
     InferenceMetricsCollector.logVerboseInferenceDetails(
       context = context,
@@ -276,12 +297,12 @@ internal class StreamState(
       inputTokens = inputTokens.toInt(),
       outputTokens = outputTokens.toInt(),
       ttfbMs = ttfbMs,
-      generationMs = totalLatencyMs - ttfbMs,
+      generationMs = generationMs,
       totalMs = totalLatencyMs,
     )
     markCompleted()
-    val promptTokens = format.estimateInputTokensInt(prompt)
-    val completionTokens = estimateTokensByLength(outputLen)
+    val promptTokens = inputTokens.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    val completionTokens = outputTokens.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     if (!format.bufferAllTokens && thinkingTagOpened) {
       thinkingTagOpened = false
@@ -310,9 +331,10 @@ internal class StreamState(
     if (logId != null) {
       val combinedText = StreamingFormat.buildCombinedText(fullText, fullThinking)
       val responseJson = format.buildLogResponseJson(combinedText, prompt.length, promptTokens, completionTokens, ttfbMs, totalLatencyMs, parsedToolCalls)
-      val generationMs = totalLatencyMs - ttfbMs
-      val reqDecodeSpeed = if (outputTokens > 0 && generationMs > 0) outputTokens.toDouble() / (generationMs / 1000.0) else 0.0
-      val reqPrefillSpeed = if (inputTokens > 0 && ttfbMs > 0) inputTokens.toDouble() / (ttfbMs / 1000.0) else 0.0
+      val reqDecodeSpeed = nativeBench?.decodeTokensPerSecond?.takeIf { it > 0.0 }
+        ?: if (outputTokens > 0 && generationMs > 0) outputTokens.toDouble() / (generationMs / 1000.0) else 0.0
+      val reqPrefillSpeed = nativeBench?.prefillTokensPerSecond?.takeIf { it > 0.0 }
+        ?: if (inputTokens > 0 && ttfbMs > 0) inputTokens.toDouble() / (ttfbMs / 1000.0) else 0.0
       val reqItlMs = if (outputTokens > 1 && generationMs > 0) generationMs.toDouble() / (outputTokens - 1) else 0.0
       RequestLogStore.update(logId) {
         it.copy(
@@ -329,7 +351,7 @@ internal class StreamState(
         )
       }
     }
-    onLogEvent("request_done id=$requestId endpoint=$endpoint streaming=true totalMs=$totalLatencyMs ttfbMs=$ttfbMs outputChars=$outputLen${format.buildLogEventSuffix(parsedToolCalls)}")
+    onLogEvent("request_done id=$requestId endpoint=$endpoint streaming=true totalMs=$totalLatencyMs ttfbMs=$ttfbMs outputChars=$outputLen tokensIn=$inputTokens tokensOut=$outputTokens tokenSource=$tokenCountSource${format.buildLogEventSuffix(parsedToolCalls)}")
     finishConversation(
       isReusable = !stopSequenceTriggered,
       assistantText = format.buildAssistantText(fullText, fullThinking),
