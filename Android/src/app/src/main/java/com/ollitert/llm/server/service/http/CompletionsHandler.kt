@@ -119,6 +119,7 @@ internal class CompletionsHandler(
         configSnapshot = sampler,
         json = json,
         prefs = prefs,
+        maxOutputToken = req.max_tokens,
       )
     } else {
       val (rawText, llmError) = inferenceRunner.runLlm(
@@ -130,6 +131,7 @@ internal class CompletionsHandler(
         logId = logId,
         configSnapshot = sampler,
         prefs = prefs,
+        maxOutputToken = req.max_tokens,
       )
       if (rawText == null) return handleBlockingInferenceError(llmError, logId, context)
 

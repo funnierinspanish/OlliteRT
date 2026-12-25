@@ -25,6 +25,7 @@ import com.ollitert.llm.server.data.model.Model
 import com.ollitert.llm.server.data.repository.RequestLogStore
 import com.ollitert.llm.server.data.prefs.RequestPrefsSnapshot
 import com.ollitert.llm.server.data.prefs.ServerPrefs
+import com.ollitert.llm.server.data.prefs.WARMUP_MAX_OUTPUT_TOKENS
 import com.ollitert.llm.server.data.prefs.WARMUP_MESSAGE
 
 /**
@@ -40,7 +41,15 @@ internal object InferenceWarmupHelper {
   fun warmUpModel(
     context: Context,
     model: Model,
-    runLlm: suspend (model: Model, prompt: String, requestId: String, endpoint: String, timeoutSeconds: Long, eagerVisionInit: Boolean) -> Pair<String?, String?>,
+    runLlm: suspend (
+      model: Model,
+      prompt: String,
+      requestId: String,
+      endpoint: String,
+      timeoutSeconds: Long,
+      eagerVisionInit: Boolean,
+      maxOutputToken: Int,
+    ) -> Pair<String?, String?>,
   ) {
     val startMs = SystemClock.elapsedRealtime()
     val eagerVision = ServerPrefs.isEagerVisionInit(context)
@@ -52,6 +61,7 @@ internal object InferenceWarmupHelper {
         "warmup",
         ServerPrefs.getTimeoutWarmup(context),
         eagerVision,
+        WARMUP_MAX_OUTPUT_TOKENS,
       )
     }
     val elapsedMs = SystemClock.elapsedRealtime() - startMs

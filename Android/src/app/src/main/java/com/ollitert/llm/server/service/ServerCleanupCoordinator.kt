@@ -21,10 +21,16 @@ import android.os.Environment
 import android.os.StatFs
 import android.util.Log
 import com.ollitert.llm.server.R
+import com.ollitert.llm.server.data.model.Accelerator
+import com.ollitert.llm.server.data.model.Model
+import com.ollitert.llm.server.data.prefs.ConfigKeys
 import com.ollitert.llm.server.data.prefs.MIN_STORAGE_FOR_MODEL_INIT_BYTES
 import com.ollitert.llm.server.data.prefs.bytesToMb
-import java.util.concurrent.CountDownLatch
 import com.ollitert.llm.server.data.storage.ModelDownloadLocks
+import com.ollitert.llm.server.runtime.LiteRtCacheManager
+import com.ollitert.llm.server.runtime.LiteRtEngineFactory
+import java.io.File
+import java.util.concurrent.CountDownLatch
 
 private const val TAG = "OlliteRT.Service"
 
@@ -46,16 +52,40 @@ internal object ServerCleanupCoordinator {
   val cleanupLatch get() = ModelDownloadLocks.cleanupLatch
 
   /** Checks available storage before native model init to avoid SIGABRT from LiteRT. */
-  fun checkStorageBeforeLoad(context: Context) {
+  fun checkStorageBeforeLoad(context: Context, model: Model? = null) {
+    val requiredBytes = if (model != null) {
+      val modelBytes = try {
+        val file = File(model.getPath(context))
+        if (file.isFile) file.length() else model.sizeInBytes
+      } catch (_: Exception) {
+        model.sizeInBytes
+      }
+      val requestedAccelerator = model.getStringConfigValue(
+        key = ConfigKeys.ACCELERATOR,
+        defaultValue = Accelerator.GPU.label,
+      )
+      val hasCache = try {
+        LiteRtCacheManager.hasPopulatedCache(context, model)
+      } catch (_: Exception) {
+        false
+      }
+      LiteRtEngineFactory.requiredStorageBytesForModelInit(
+        modelFileBytes = modelBytes,
+        hasPopulatedCache = hasCache,
+        isCpuOnly = requestedAccelerator == Accelerator.CPU.label,
+      )
+    } else {
+      MIN_STORAGE_FOR_MODEL_INIT_BYTES
+    }
     try {
       val stat = StatFs(Environment.getDataDirectory().path)
-      if (stat.availableBytes < MIN_STORAGE_FOR_MODEL_INIT_BYTES) {
+      if (stat.availableBytes < requiredBytes) {
         val availMb = stat.availableBytes.bytesToMb()
         throw RuntimeException(
           context.getString(
             R.string.error_storage_low_model_init,
             availMb.toString(),
-            MIN_STORAGE_FOR_MODEL_INIT_BYTES.bytesToMb().toString(),
+            requiredBytes.bytesToMb().toString(),
           )
         )
       }

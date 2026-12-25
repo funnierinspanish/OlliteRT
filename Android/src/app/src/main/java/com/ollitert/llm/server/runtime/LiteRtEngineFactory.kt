@@ -49,7 +49,12 @@ import com.ollitert.llm.server.data.model.EventCategory
 import com.ollitert.llm.server.data.prefs.LOG_ERROR_PREVIEW_LONG_CHARS
 import com.ollitert.llm.server.data.prefs.LOG_ERROR_PREVIEW_SHORT_CHARS
 import com.ollitert.llm.server.data.model.LogLevel
+import com.ollitert.llm.server.data.prefs.MAX_UNCACHED_CPU_STORAGE_REQUIRED_BYTES
+import com.ollitert.llm.server.data.prefs.MAX_UNCACHED_GPU_STORAGE_REQUIRED_BYTES
 import com.ollitert.llm.server.data.prefs.MIN_STORAGE_FOR_MODEL_INIT_BYTES
+import com.ollitert.llm.server.data.prefs.UNCACHED_CPU_STORAGE_OVERHEAD_RATIO
+import com.ollitert.llm.server.data.prefs.UNCACHED_GPU_STORAGE_OVERHEAD_RATIO
+import com.ollitert.llm.server.data.prefs.UNCACHED_STORAGE_HEADROOM_BYTES
 import com.ollitert.llm.server.data.model.Model
 import com.ollitert.llm.server.data.model.ModelCapability
 import com.ollitert.llm.server.data.repository.RequestLogStore
@@ -103,8 +108,38 @@ object LiteRtEngineFactory {
   }
 
 
+  /**
+   * Computes required free storage bytes before engine initialization.
+   * Already-cached models only need the safety floor; uncached models need headroom
+   * proportional to model size to materialize compiled shaders/packed weights.
+   */
+  internal fun requiredStorageBytesForModelInit(
+    modelFileBytes: Long,
+    hasPopulatedCache: Boolean,
+    isCpuOnly: Boolean,
+  ): Long {
+    if (hasPopulatedCache) return MIN_STORAGE_FOR_MODEL_INIT_BYTES
+    val safeSize = modelFileBytes.coerceAtLeast(0L)
+    val overheadRatio = if (isCpuOnly) {
+      UNCACHED_CPU_STORAGE_OVERHEAD_RATIO
+    } else {
+      UNCACHED_GPU_STORAGE_OVERHEAD_RATIO
+    }
+    val maxRequired = if (isCpuOnly) {
+      MAX_UNCACHED_CPU_STORAGE_REQUIRED_BYTES
+    } else {
+      MAX_UNCACHED_GPU_STORAGE_REQUIRED_BYTES
+    }
+    val estimated = (safeSize * overheadRatio).toLong() + UNCACHED_STORAGE_HEADROOM_BYTES
+    return estimated.coerceIn(MIN_STORAGE_FOR_MODEL_INIT_BYTES, maxRequired)
+  }
+
   /** Validates model file integrity and preflight storage before native engine instantiation. */
-  fun validateModelFileAndStorage(context: Context, model: Model): String? {
+  fun validateModelFileAndStorage(
+    context: Context,
+    model: Model,
+    configOverrides: Map<String, Any>? = null,
+  ): String? {
     val modelPath = model.getPath(context = context)
     val modelFile = File(modelPath)
     if (!modelFile.exists()) {
@@ -122,12 +157,22 @@ object LiteRtEngineFactory {
       return context.getString(R.string.error_model_file_size_mismatch, actualBytes, model.sizeInBytes)
     }
 
+    val requestedAccelerator = (configOverrides?.get(ConfigKeys.ACCELERATOR.id) as? String)
+      ?: model.getStringConfigValue(key = ConfigKeys.ACCELERATOR, defaultValue = Accelerator.GPU.label)
+    val isCpuOnly = requestedAccelerator == Accelerator.CPU.label
+    val hasCache = LiteRtCacheManager.hasPopulatedCache(context, model)
+    val requiredBytes = requiredStorageBytesForModelInit(
+      modelFileBytes = actualBytes,
+      hasPopulatedCache = hasCache,
+      isCpuOnly = isCpuOnly,
+    )
+
     try {
       val stat = StatFs(Environment.getDataDirectory().path)
       val availableBytes = stat.availableBlocksLong * stat.blockSizeLong
-      if (availableBytes < MIN_STORAGE_FOR_MODEL_INIT_BYTES) {
+      if (availableBytes < requiredBytes) {
         val availableMb = availableBytes.bytesToMb()
-        val requiredMb = MIN_STORAGE_FOR_MODEL_INIT_BYTES.bytesToMb()
+        val requiredMb = requiredBytes.bytesToMb()
         return context.getString(R.string.error_storage_insufficient, availableMb.toString(), requiredMb.toString())
       }
     } catch (e: Exception) {
@@ -230,7 +275,7 @@ object LiteRtEngineFactory {
     enableConversationConstrainedDecoding: Boolean,
     onDone: (String) -> Unit,
   ) {
-    val validationError = validateModelFileAndStorage(context, model)
+    val validationError = validateModelFileAndStorage(context, model, configOverrides)
     if (validationError != null) {
       onDone(validationError)
       return
@@ -255,6 +300,12 @@ object LiteRtEngineFactory {
     val visionBackend = backendResolution.visionBackend
     val canFallbackToCpu = backendResolution.canFallbackToCpu
     val modelPath = model.getPath(context = context)
+    val persistentCacheDir = LiteRtCacheManager.resolveAndPrepareCacheDir(context, model)?.absolutePath
+      ?: if (modelPath.startsWith("/data/local/tmp")) {
+        context.getExternalFilesDir(null)?.absolutePath
+      } else {
+        null
+      }
 
     fun engineConfigFor(backend: Backend, vision: Backend, speculativeDecoding: Boolean) = EngineConfig(
       modelPath = modelPath,
@@ -269,10 +320,7 @@ object LiteRtEngineFactory {
       },
       maxNumTokens = maxTokens,
       speculativeDecodingConfig = speculativeDecodingConfig(speculativeDecoding),
-      cacheDir =
-        if (modelPath.startsWith("/data/local/tmp"))
-          context.getExternalFilesDir(null)?.absolutePath
-        else null,
+      cacheDir = persistentCacheDir,
     )
 
     val supportsSpeculativeDecoding = try {

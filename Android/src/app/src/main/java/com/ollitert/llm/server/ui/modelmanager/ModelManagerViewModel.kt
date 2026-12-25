@@ -63,6 +63,7 @@ import com.ollitert.llm.server.data.model.ModelDownloadStatusType
 import com.ollitert.llm.server.data.model.ModelFile
 import com.ollitert.llm.server.data.allowlist.ModelListImportManager
 import com.ollitert.llm.server.data.allowlist.RefreshResult
+import com.ollitert.llm.server.runtime.LiteRtCacheManager
 import com.ollitert.llm.server.data.model.Repository
 import com.ollitert.llm.server.data.allowlist.RepositoryManager
 import com.ollitert.llm.server.data.prefs.SOC
@@ -797,6 +798,7 @@ internal constructor(
     if (!modelStorageRepository.deleteDirFromExternalFilesDir(model.normalizedName)) {
       throw IOException("Could not remove the model's download directory")
     }
+    LiteRtCacheManager.deleteModelCache(context, model.normalizedName)
   }
 
   private fun publishDownloadDeletion(model: Model) {
@@ -867,6 +869,7 @@ internal constructor(
             if (removableDiskStatus(model, ModelDownloadStatusType.SUCCEEDED) == null) return@tryWithModel false
             if (model.imported) {
               importedModelCoordinator.deleteImportedModelRecord(model.storageFileName)
+              LiteRtCacheManager.deleteModelCache(context, model.normalizedName)
             } else {
               deleteDownloadFiles(model)
             }

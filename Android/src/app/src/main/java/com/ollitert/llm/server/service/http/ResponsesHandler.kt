@@ -104,6 +104,7 @@ internal class ResponsesHandler(
         tools = if (hasTools) tools else null,
         prefs = prefs,
         schemaInjectionProviders = schemaInjectionProvidersResp,
+        maxOutputToken = req.max_output_tokens,
       )
     } else {
       var schemaInjectionToolCallsResp: List<ToolCall> = emptyList()
@@ -120,6 +121,7 @@ internal class ResponsesHandler(
         onNativeToolCalls = if (useSchemaInjectionResp) {
           { calls -> schemaInjectionToolCallsResp = calls }
         } else null,
+        maxOutputToken = req.max_output_tokens,
       )
       if (text == null) return handleBlockingInferenceError(llmError, logId, context)
 

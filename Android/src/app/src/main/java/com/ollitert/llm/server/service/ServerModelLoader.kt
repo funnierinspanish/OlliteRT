@@ -72,7 +72,7 @@ internal class ServerModelLoader(
     notifState: LoadNotificationState,
   ) {
     try {
-      ServerCleanupCoordinator.checkStorageBeforeLoad(context)
+      ServerCleanupCoordinator.checkStorageBeforeLoad(context, model)
       ServerCleanupCoordinator.awaitPreviousCleanup()
       modelLifecycle.awaitIdleCleanup()
 

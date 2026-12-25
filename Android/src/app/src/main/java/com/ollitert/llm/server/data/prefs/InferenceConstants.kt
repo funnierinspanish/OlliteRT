@@ -39,6 +39,8 @@ const val IMAGE_PLACEHOLDER = "<|image|>"
 
 // Warmup inference settings — sent after model load to pre-fill caches and verify the engine works.
 const val WARMUP_MESSAGE = "Hello"
+// Cap warmup output to a single token so reasoning models do not burn the timeout budget on startup.
+const val WARMUP_MAX_OUTPUT_TOKENS = 1
 // Maximum time (seconds) to wait for the warmup inference pass to complete.
 const val WARMUP_TIMEOUT_SECONDS = 10L
 
@@ -75,6 +77,12 @@ const val KEEP_ALIVE_RECHECK_MS = 30_000L
 
 // Minimum free storage (bytes) before attempting model init via LiteRT Engine.
 const val MIN_STORAGE_FOR_MODEL_INIT_BYTES = 500L * 1024 * 1024
+// Dynamic storage preflight headroom for uncached models generating persistent LiteRT caches.
+const val UNCACHED_GPU_STORAGE_OVERHEAD_RATIO = 0.75
+const val UNCACHED_CPU_STORAGE_OVERHEAD_RATIO = 0.25
+const val UNCACHED_STORAGE_HEADROOM_BYTES = 256L * 1024 * 1024
+const val MAX_UNCACHED_GPU_STORAGE_REQUIRED_BYTES = 3L * 1024 * 1024 * 1024
+const val MAX_UNCACHED_CPU_STORAGE_REQUIRED_BYTES = 1L * 1024 * 1024 * 1024
 
 // Debounce interval (ms) for updating the Logs screen preview during streaming inference.
 const val LOG_STREAMING_PREVIEW_DEBOUNCE_MS = 300L

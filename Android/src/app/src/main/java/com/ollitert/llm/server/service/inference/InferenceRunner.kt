@@ -79,18 +79,43 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Singletons: [ServerMetrics], [RequestLogStore], [ServerLlmModelHelper], [InferenceGateway],
  *   [ResponseRenderer], [PayloadBuilders], [ToolCallParser], [ErrorSuggestions]
  */
-class InferenceRunner(
+class InferenceRunner internal constructor(
   private val context: Context,
   private val executor: ExecutorService,
   private val inferenceLock: Any,
   private val logEvent: (String) -> Unit,
   private val emitDebugStackTrace: (Throwable, source: String, modelName: String?) -> Unit,
   private val buildSystemInstruction: (modelName: String) -> Contents?,
+  private val runtimeHealth: InferenceRuntimeHealth,
+  private val streamingCoordinator: InferenceStreamingCoordinator,
 ) {
 
-  private val runtimeHealth = InferenceRuntimeHealth()
+  constructor(
+    context: Context,
+    executor: ExecutorService,
+    inferenceLock: Any,
+    logEvent: (String) -> Unit,
+    emitDebugStackTrace: (Throwable, source: String, modelName: String?) -> Unit,
+    buildSystemInstruction: (modelName: String) -> Contents?,
+  ) : this(
+    context = context,
+    executor = executor,
+    inferenceLock = inferenceLock,
+    logEvent = logEvent,
+    emitDebugStackTrace = emitDebugStackTrace,
+    buildSystemInstruction = buildSystemInstruction,
+    runtimeHealth = InferenceRuntimeHealth(),
+  )
 
-  private val streamingCoordinator = InferenceStreamingCoordinator(
+  private constructor(
+    context: Context,
+    executor: ExecutorService,
+    inferenceLock: Any,
+    logEvent: (String) -> Unit,
+    emitDebugStackTrace: (Throwable, source: String, modelName: String?) -> Unit,
+    buildSystemInstruction: (modelName: String) -> Contents?,
+    runtimeHealth: InferenceRuntimeHealth,
+  ) : this(
     context = context,
     executor = executor,
     inferenceLock = inferenceLock,
@@ -98,6 +123,15 @@ class InferenceRunner(
     emitDebugStackTrace = emitDebugStackTrace,
     buildSystemInstruction = buildSystemInstruction,
     runtimeHealth = runtimeHealth,
+    streamingCoordinator = InferenceStreamingCoordinator(
+      context = context,
+      executor = executor,
+      inferenceLock = inferenceLock,
+      logEvent = logEvent,
+      emitDebugStackTrace = emitDebugStackTrace,
+      buildSystemInstruction = buildSystemInstruction,
+      runtimeHealth = runtimeHealth,
+    ),
   )
 
   private fun reinitIfNeeded(
@@ -287,10 +321,11 @@ class InferenceRunner(
     prefs: RequestPrefsSnapshot? = null,
     schemaInjectionProviders: List<com.google.ai.edge.litertlm.ToolProvider> = emptyList(),
     schemaInjectionMessages: List<com.google.ai.edge.litertlm.Message> = emptyList(),
+    maxOutputToken: Int? = null,
   ): HttpResponse {
     val now = BridgeUtils.epochSeconds()
     val format = ResponsesApiFormat(model.name, now, json, tools, hasSchemaInjection = schemaInjectionProviders.isNotEmpty())
-    return streamInference(model, prompt, requestId, endpoint, format, timeoutSeconds, images, audioClips, logId, configSnapshot, prefs, schemaInjectionProviders, schemaInjectionMessages)
+    return streamInference(model, prompt, requestId, endpoint, format, timeoutSeconds, images, audioClips, logId, configSnapshot, prefs, schemaInjectionProviders, schemaInjectionMessages, maxOutputToken = maxOutputToken)
   }
 
   // ── Streaming inference: /v1/chat/completions ────────────────────────────
@@ -344,10 +379,11 @@ class InferenceRunner(
     configSnapshot: Map<String, Any>? = null,
     json: Json,
     prefs: RequestPrefsSnapshot? = null,
+    maxOutputToken: Int? = null,
   ): HttpResponse {
     val now = BridgeUtils.epochSeconds()
     val format = CompletionsFormat(model.name, now, stopSequences, json, includeUsage)
-    return streamInference(model, prompt, requestId, endpoint, format, timeoutSeconds, emptyList(), emptyList(), logId, configSnapshot, prefs)
+    return streamInference(model, prompt, requestId, endpoint, format, timeoutSeconds, emptyList(), emptyList(), logId, configSnapshot, prefs, maxOutputToken = maxOutputToken)
   }
 
   // ── Streaming inference: /v1/messages (Anthropic) ───────────────────────
@@ -450,6 +486,10 @@ class InferenceRunner(
     prepareConversation = prepareConversation,
     onConversationFinished = onConversationFinished,
     responseFormatSchema = responseFormatSchema,
+    thinkingBudgetTokens = thinkingBudgetTokens,
+    frequencyPenalty = frequencyPenalty,
+    presencePenalty = presencePenalty,
+    maxOutputToken = maxOutputToken,
   )
 
   // ── Cancellation helper ──────────────────────────────────────────────────
@@ -483,8 +523,8 @@ class InferenceRunner(
   // Safe to use runBlocking: only called from OlliteRT-ModelLoad thread, never main thread.
   @WorkerThread
   fun warmUpModel(model: Model) {
-    InferenceWarmupHelper.warmUpModel(context, model) { m, p, reqId, ep, timeout, eagerVision ->
-      runLlm(m, p, reqId, ep, timeoutSeconds = timeout, eagerVisionInit = eagerVision)
+    InferenceWarmupHelper.warmUpModel(context, model) { m, p, reqId, ep, timeout, eagerVision, maxOutputToken ->
+      runLlm(m, p, reqId, ep, timeoutSeconds = timeout, eagerVisionInit = eagerVision, maxOutputToken = maxOutputToken)
     }
   }
 

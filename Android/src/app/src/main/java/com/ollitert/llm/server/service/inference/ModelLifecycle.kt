@@ -44,6 +44,7 @@ import com.ollitert.llm.server.data.storage.isModelUpdateStagingDirectory
 import com.ollitert.llm.server.data.storage.ModelDownloadLocks
 import com.ollitert.llm.server.data.storage.deleteModelDirectory
 import com.ollitert.llm.server.proto.ImportedModel
+import com.ollitert.llm.server.runtime.LiteRtCacheManager
 import com.ollitert.llm.server.runtime.ServerLlmModelHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -611,6 +612,7 @@ class ModelLifecycle(
             Log.w(TAG, "Could not remove an old version of '${model.name}'", e)
           }
         }
+        LiteRtCacheManager.retireOlderVersionCaches(context, model)
       }
     }
   }
